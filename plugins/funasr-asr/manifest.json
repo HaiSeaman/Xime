@@ -3,16 +3,16 @@
 // =============================================
 
 {
-  // 插件唯一标识（沿用原 DEX 插件 id，覆盖旧实现）
-  "id": "com.kingzcheung.xime.plugin.funasr_asr",
+  // 自用增强版使用独立 id，与原版插件并存，避免官方更新覆盖
+  "id": "com.haiseaman.xime.plugin.funasr_asr_custom",
 
   // 插件名称与描述（语音转文本服务商列表展示）
-  "name": "阿里百炼 FunAsr",
+  "name": "阿里百炼 FunAsr（增强版）",
   "icon": "🎤",
-  "description": "阿里百炼 FunAsr 在线语音识别，使用阿里云控制台获取的 API Key，可参考 快速入门（https://www.aliyun.com/product/bailian）",
+  "description": "自用增强版：阿里百炼千问 3.1 在线语音识别，支持官方参数设置与个人词库热词。使用阿里云控制台获取的 API Key",
 
   // 插件版本（字符串）
-  "version": "3.1.1",
+  "version": "1.0.1",
 
   // 插件分类：speech 语音识别（单选激活）
   "type": "speech",

@@ -1,4 +1,4 @@
-// 阿里百炼 FunAsr 在线语音识别（TypeScript 脚本插件）
+// 阿里百炼 Qwen 3.1 实时语音识别（TypeScript 脚本插件）
 //
 // 职责划分：
 //   JS    = 全部功能逻辑（连接时机、状态机、prebuffer、dashscope 协议组装/解析、结果上报）
@@ -14,48 +14,232 @@
 const WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/';
 const SAMPLE_RATE = 16000;
 const FORMAT = 'pcm';
+
+// 配置 key
 const KEY_API_KEY = 'apiKey';
 const KEY_MODEL = 'model';
-const KEY_CUSTOM_MODEL = 'customModel';
+const KEY_REALTIME_INPUT = 'realtimeInput';
+const KEY_SMOOTH_SPEECH = 'smoothSpeech';
+const KEY_HOTWORDS_ENABLED = 'hotwordsEnabled';
+const KEY_SILENCE_OPTION = 'silenceOption';
+const KEY_PICKUP_MODE = 'pickupMode';
+const KEY_KEEP_DIALECT = 'keepDialect';
+const KEY_MULTI_THRESHOLD = 'multiThreshold';
+const KEY_SPEECH_NOISE_THRESHOLD = 'speechNoiseThreshold';
+const KEY_VOCABULARY_ID = 'vocabularyId';
+const KEY_LANGUAGE_HINTS = 'languageHints';
+const KEY_HEARTBEAT = 'heartbeat';
+const KEY_SENSITIVE_USE_SYSTEM = 'sensitiveUseSystem';
+const KEY_SENSITIVE_SIGNED_WORDS = 'sensitiveSignedWords';
+const KEY_SENSITIVE_EMPTY_WORDS = 'sensitiveEmptyWords';
+const KEY_CONTEXT_USER_TEXT = 'contextUserText';
+const KEY_CONTEXT_ASSISTANT_TEXT = 'contextAssistantText';
+const KEY_PERSONAL_VOCABULARY = 'personalVocabulary';
 
-// 预设模型（百炼实时语音识别 WebSocket run-task 协议，与旧版 3.0 协议一致）：
-//   3.1 系列识别效果与价格均优于 3.0；streaming 为实时流式，message 为同类新模型。
-const MODEL_PRESETS = [
-  'qwen-audio-3.1-asr-flash-streaming',
-  'qwen-audio-3.1-asr-flash-message',
-  'qwen-audio-3.0-asr-flash-streaming',
+// 只保留千问 3.1 的两个模型
+const MODEL_STREAMING = 'qwen-audio-3.1-asr-flash-streaming';
+const MODEL_MESSAGE = 'qwen-audio-3.1-asr-flash-message';
+const MODEL_PRESETS = [MODEL_STREAMING, MODEL_MESSAGE];
+const DEFAULT_MODEL = MODEL_STREAMING;
+
+// 停顿断句（max_sentence_silence）：官方默认（800ms）不传参数，其余显式传毫秒
+const SILENCE_OPTIONS = [
+  '官方默认（800 毫秒）',
+  '500 毫秒（更快）',
+  '800 毫秒',
+  '1000 毫秒（更完整）',
+  '1500 毫秒（最完整）',
+  '2000 毫秒（长停顿）',
 ];
-const DEFAULT_MODEL = MODEL_PRESETS[0];
-// 下拉中的“自定义”哨兵值：选中后改用 customModel 字段填写的模型名
-const CUSTOM_MODEL = '自定义';
+const DEFAULT_SILENCE_OPTION = '2000 毫秒（长停顿）';
+const SILENCE_MS: Record<string, number | null> = {
+  '官方默认（800 毫秒）': null,
+  '500 毫秒（更快）': 500,
+  '800 毫秒': 800,
+  '1000 毫秒（更完整）': 1000,
+  '1500 毫秒（最完整）': 1500,
+  '2000 毫秒（长停顿）': 2000,
+};
+
+// 拾音模式（vad_model）
+const PICKUP_NEAR = '近场（near_meeting_16k）';
+const PICKUP_FAR = '远场（far_field_meeting_16k）';
+const PICKUP_OPTIONS = [PICKUP_NEAR, PICKUP_FAR];
+const DEFAULT_PICKUP = PICKUP_NEAR;
+const PICKUP_MODEL_VALUES: Record<string, string> = {
+  [PICKUP_NEAR]: 'near_meeting_16k',
+  [PICKUP_FAR]: 'far_field_meeting_16k',
+};
+
+// 官方支持的语种代码（language_hints）
+const LANGUAGE_CODES = [
+  'zh', 'en', 'ja', 'ko', 'vi', 'th', 'id', 'ms', 'tl', 'hi',
+  'ar', 'fr', 'de', 'es', 'pt', 'ru', 'it', 'nl', 'sv', 'da',
+  'fi', 'no', 'el', 'pl', 'cs', 'hu', 'ro', 'bg', 'hr', 'sk',
+];
+
+const MAX_HOTWORDS = 2000;
+const MAX_SENSITIVE_WORDS = 32;
+const MAX_CONTEXT_MESSAGES = 5;
 
 let taskId = '';
 let audioReady = false;
 let prebuffer: Uint8Array[] = [];
 // task-started 到达前收到 stop：置位后由 onWsMessage 在补发缓存之后发 finish-task
 let stopPending = false;
+// 关闭实时输入时，暂存各分句最终文本，task-finished 后一次性上报
+let pendingFinalTexts: string[] = [];
 
-// ================= 元信息 =================
+// ================= 配置读取 =================
 
-function isConfigured(): boolean {
-  const v = host.config.get(KEY_API_KEY);
-  if (v === null || v === undefined || v === '') return false;
-  // 已选“自定义”但未填写模型名 → 视为未就绪，避免发出空 model 请求
-  if ((host.config.get(KEY_MODEL) || '') === CUSTOM_MODEL) {
-    return (host.config.get(KEY_CUSTOM_MODEL) || '').trim() !== '';
-  }
-  return true;
+function textConfig(key: string): string {
+  const v = host.config.get(key);
+  return v === null || v === undefined ? '' : String(v).trim();
 }
 
-/** 解析当前生效模型：预设直用；选“自定义”时取 customModel；空/非法回退默认。 */
+function boolConfig(key: string, def: boolean): boolean {
+  const v = host.config.get(key);
+  if (v === null || v === undefined || v === '') return def;
+  return v === 'true';
+}
+
+function isRealtimeInputEnabled(): boolean {
+  return boolConfig(KEY_REALTIME_INPUT, true);
+}
+
 function currentModel(): string {
   const selected = host.config.get(KEY_MODEL) || '';
-  if (selected === CUSTOM_MODEL) {
-    const custom = (host.config.get(KEY_CUSTOM_MODEL) || '').trim();
-    return custom !== '' ? custom : DEFAULT_MODEL;
-  }
   return MODEL_PRESETS.indexOf(selected) >= 0 ? selected : DEFAULT_MODEL;
 }
+
+function isConfigured(): boolean {
+  return textConfig(KEY_API_KEY) !== '';
+}
+
+function selectedSilenceMs(): number | null {
+  const selected = host.config.get(KEY_SILENCE_OPTION);
+  const key = selected === null || selected === undefined || selected === ''
+    ? DEFAULT_SILENCE_OPTION
+    : selected;
+  if (Object.prototype.hasOwnProperty.call(SILENCE_MS, key)) return SILENCE_MS[key];
+  return SILENCE_MS[DEFAULT_SILENCE_OPTION];
+}
+
+function pickupModelValue(): string {
+  const selected = host.config.get(KEY_PICKUP_MODE);
+  const key = selected === null || selected === undefined || selected === ''
+    ? DEFAULT_PICKUP
+    : selected;
+  if (Object.prototype.hasOwnProperty.call(PICKUP_MODEL_VALUES, key)) return PICKUP_MODEL_VALUES[key];
+  return PICKUP_MODEL_VALUES[DEFAULT_PICKUP];
+}
+
+function parseSpeechNoiseThreshold(): number | null {
+  const raw = textConfig(KEY_SPEECH_NOISE_THRESHOLD);
+  if (raw === '') return null;
+  const value = Number(raw);
+  if (!isFinite(value) || value < -1 || value > 1) return null;
+  return value;
+}
+
+function parseLanguageHints(): string[] {
+  const raw = host.config.get(KEY_LANGUAGE_HINTS) || '';
+  if (raw === '') return [];
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const code = part.trim();
+    if (code !== '' && LANGUAGE_CODES.indexOf(code) >= 0 && out.indexOf(code) < 0) {
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function splitLines(raw: string): string[] {
+  const out: string[] = [];
+  for (const part of raw.split(/\r?\n/)) {
+    const line = part.trim();
+    if (line !== '') out.push(line);
+  }
+  return out;
+}
+
+// 个人词典使用逗号/换行分词，兼容英文逗号、中文逗号和回车
+function splitWords(raw: string): string[] {
+  const out: string[] = [];
+  for (const part of raw.split(/[\r\n,，]+/)) {
+    const word = part.trim();
+    if (word !== '') out.push(word);
+  }
+  return out;
+}
+
+function buildPersonalVocabulary(): Record<string, number> | null {
+  const lines = splitWords(host.config.get(KEY_PERSONAL_VOCABULARY) || '');
+  if (lines.length === 0) return null;
+  const vocab: Record<string, number> = Object.create(null);
+  let count = 0;
+  for (const word of lines) {
+    if (Object.prototype.hasOwnProperty.call(vocab, word)) continue;
+    if (count >= MAX_HOTWORDS) break;
+    vocab[word] = 5;
+    count++;
+  }
+  return count > 0 ? vocab : null;
+}
+
+function buildSpecialWordFilter(): string | null {
+  const systemReserved = boolConfig(KEY_SENSITIVE_USE_SYSTEM, false);
+  const signedAll = splitLines(host.config.get(KEY_SENSITIVE_SIGNED_WORDS) || '');
+  const emptyAll = splitLines(host.config.get(KEY_SENSITIVE_EMPTY_WORDS) || '');
+  const signed: string[] = [];
+  const empty: string[] = [];
+  let remaining = MAX_SENSITIVE_WORDS;
+  for (const word of signedAll) {
+    if (remaining <= 0) break;
+    if (signed.indexOf(word) >= 0) continue;
+    signed.push(word);
+    remaining--;
+  }
+  for (const word of emptyAll) {
+    if (remaining <= 0) break;
+    if (empty.indexOf(word) >= 0) continue;
+    empty.push(word);
+    remaining--;
+  }
+  if (!systemReserved && signed.length === 0 && empty.length === 0) return null;
+  return JSON.stringify({
+    filter_with_signed: { word_list: signed },
+    filter_with_empty: { word_list: empty },
+    system_reserved_filter: systemReserved,
+  });
+}
+
+function buildContext(): Array<Record<string, any>> {
+  const userLines = splitLines(host.config.get(KEY_CONTEXT_USER_TEXT) || '').slice(0, MAX_CONTEXT_MESSAGES);
+  // 助手消息必须跟随对应轮次的用户消息；多出的助手行不发送
+  const assistantLines = splitLines(host.config.get(KEY_CONTEXT_ASSISTANT_TEXT) || '')
+    .slice(0, userLines.length);
+  const context: Array<Record<string, any>> = [];
+  const max = Math.max(userLines.length, assistantLines.length);
+  for (let i = 0; i < max; i++) {
+    if (i < userLines.length) {
+      context.push({
+        role: 'user',
+        content: [{ type: 'input_text', text: userLines[i] }],
+      });
+    }
+    if (i < assistantLines.length) {
+      context.push({
+        role: 'assistant',
+        content: [{ type: 'text', text: assistantLines[i] }],
+      });
+    }
+  }
+  return context;
+}
+
+// ================= 设置页 =================
 
 function getSettingsSchema(): XimeUiNode[] {
   return [
@@ -63,23 +247,165 @@ function getSettingsSchema(): XimeUiNode[] {
       key: KEY_API_KEY,
       label: 'API Key',
       type: 'secret',
+      required: true,
       placeholder: '输入阿里百炼 API Key',
       helpText: '访问阿里云百炼平台获取 API Key',
+      section: '基础设置',
     },
     {
       key: KEY_MODEL,
       label: '识别模型',
       type: 'select',
       defaultValue: DEFAULT_MODEL,
-      options: MODEL_PRESETS.concat([CUSTOM_MODEL]),
-      helpText: '推荐 3.1 系列（比 3.0 更好用、更便宜）；选“自定义”后在下一项填写模型名',
+      options: MODEL_PRESETS,
+      helpText: '3.1 系列模型：streaming 流式实时，message 消息式；切换后立即按所选模型发送对应参数',
+      section: '基础设置',
     },
     {
-      key: KEY_CUSTOM_MODEL,
-      label: '自定义模型名',
+      key: KEY_REALTIME_INPUT,
+      label: '实时输入',
+      type: 'switch',
+      defaultValue: 'true',
+      helpText: '边说边打字，识别被修正时自动回退重打；关闭则只在松手后一次性输入',
+      section: '语音输入',
+    },
+    {
+      key: KEY_SMOOTH_SPEECH,
+      label: '口语顺滑',
+      type: 'switch',
+      defaultValue: 'true',
+      helpText: '仅最终结果生效：过滤「嗯、啊」等语气词与重复表述（仅消息式模型 qwen-audio-3.1-asr-flash-message 支持）',
+      section: '语音输入',
+    },
+    {
+      key: KEY_HOTWORDS_ENABLED,
+      label: '热词增强',
+      type: 'switch',
+      defaultValue: 'true',
+      helpText: '把个人词库作为即时热词传给服务商；关闭后词库不生效',
+      section: '语音输入',
+    },
+    {
+      key: KEY_SILENCE_OPTION,
+      label: '停顿断句',
+      type: 'select',
+      defaultValue: DEFAULT_SILENCE_OPTION,
+      options: SILENCE_OPTIONS,
+      helpText: 'VAD 静音判停时长（max_sentence_silence），官方默认 800 毫秒',
+      section: '以下为当前服务商专属设置，只影响当前选中的服务商',
+    },
+    {
+      key: KEY_PICKUP_MODE,
+      label: '拾音模式',
+      type: 'select',
+      defaultValue: DEFAULT_PICKUP,
+      options: PICKUP_OPTIONS,
+      helpText: '近场适合手机手持；远场适合会议、音箱、车载（vad_model）',
+      section: '以下为当前服务商专属设置，只影响当前选中的服务商',
+    },
+    {
+      key: KEY_KEEP_DIALECT,
+      label: '保留方言说法',
+      type: 'switch',
+      defaultValue: 'true',
+      helpText: '方言按原话输出；关闭则转成普通话（仅千问 3.1 支持，消息式模型仅最终结果生效）',
+      section: '以下为当前服务商专属设置，只影响当前选中的服务商',
+    },
+    {
+      key: KEY_MULTI_THRESHOLD,
+      label: '多阈值模式',
+      type: 'switch',
+      defaultValue: 'false',
+      helpText: '防止 VAD 断句切得过长（仅流式模型 qwen-audio-3.1-asr-flash-streaming 支持）',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_SPEECH_NOISE_THRESHOLD,
+      label: '语音/噪音判定阈值',
       type: 'text',
-      placeholder: '如 qwen-audio-3.1-asr-flash-streaming',
-      helpText: '仅“识别模型”选“自定义”时生效；填写百炼实时语音识别模型名',
+      defaultValue: '',
+      placeholder: '例如 -0.5（留空不设置）',
+      helpText: '语音与噪音判定阈值，范围 -1.0 到 1.0，数值越大越严格；高级参数建议每次调整 0.1',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_VOCABULARY_ID,
+      label: '预编译热词表 ID',
+      type: 'text',
+      defaultValue: '',
+      placeholder: '留空不启用；需在百炼控制台创建热词表',
+      helpText: '对应 vocabulary_id；可与个人词库同时使用（官方自动合并）',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_LANGUAGE_HINTS,
+      label: '语种提示',
+      type: 'multi_select',
+      defaultValue: '',
+      options: LANGUAGE_CODES,
+      helpText: '对应当前待识别音频语种；不选则自动识别语言',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_HEARTBEAT,
+      label: '心跳保活',
+      type: 'switch',
+      defaultValue: 'false',
+      helpText: '持续发送静音音频时保持连接不中断；官方默认关闭',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_SENSITIVE_USE_SYSTEM,
+      label: '系统预置敏感词',
+      type: 'switch',
+      defaultValue: 'false',
+      helpText: '启用系统内置敏感词库（匹配词替换为 *）；仅流式模型支持',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_SENSITIVE_SIGNED_WORDS,
+      label: '替换为星号的敏感词',
+      type: 'textarea',
+      defaultValue: '',
+      placeholder: '每行一个词',
+      helpText: '匹配词替换为等长星号；最多 32 个敏感词；仅流式模型支持',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_SENSITIVE_EMPTY_WORDS,
+      label: '替换为空的敏感词',
+      type: 'textarea',
+      defaultValue: '',
+      placeholder: '每行一个词',
+      helpText: '匹配词从识别结果中移除；与上一项合计最多 32 个；仅流式模型支持',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_CONTEXT_USER_TEXT,
+      label: '用户上下文',
+      type: 'textarea',
+      defaultValue: '',
+      placeholder: '每行一条用户语境，例如：我在祺元项目工作，负责璇枢系统。',
+      helpText: '作为上下文 user 消息发送（最多 5 条）；用于提升专有名词识别',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_CONTEXT_ASSISTANT_TEXT,
+      label: '助手上下文',
+      type: 'textarea',
+      defaultValue: '',
+      placeholder: '每行一条助手回复',
+      helpText: '作为上下文 assistant 消息发送（最多 5 条）；按轮次与用户上下文配对',
+      section: '更多官方参数',
+    },
+    {
+      key: KEY_PERSONAL_VOCABULARY,
+      label: '即时热词',
+      type: 'textarea',
+      defaultValue: '',
+      placeholder: '输入热词，按逗号或回车添加',
+      helpText: '即时热词：用英文逗号隔开（人名、品牌、术语），识别时优先命中',
+      section: '个人词典（即时热词）',
     },
   ];
 }
@@ -91,8 +417,8 @@ async function configure(): Promise<boolean> {
 // ================= 启动 =================
 
 async function start(): Promise<boolean> {
-  const apiKey = host.config.get(KEY_API_KEY);
-  if (apiKey === null || apiKey === undefined || apiKey === '') {
+  const apiKey = textConfig(KEY_API_KEY);
+  if (apiKey === '') {
     host.asr.emitError('未配置 API Key，请在插件设置中填写');
     return false;
   }
@@ -100,6 +426,7 @@ async function start(): Promise<boolean> {
   audioReady = false;
   prebuffer = [];
   stopPending = false;
+  pendingFinalTexts = [];
   try {
     await host.ws.connect(WS_URL, { Authorization: 'Bearer ' + apiKey });
   } catch (e) {
@@ -113,6 +440,13 @@ async function start(): Promise<boolean> {
 
 async function onWsOpen(): Promise<void> {
   await sendRunTask();
+}
+
+function emitAccumulatedFinal(): void {
+  if (pendingFinalTexts.length === 0) return;
+  const text = pendingFinalTexts.join('');
+  pendingFinalTexts = [];
+  if (text !== '') host.asr.emitFinal(text);
 }
 
 async function onWsMessage(text: string): Promise<void> {
@@ -141,16 +475,21 @@ async function onWsMessage(text: string): Promise<void> {
     const sentence = output.sentence;
     if (sentence === null || sentence === undefined || sentence.heartbeat) return;
     const resultText = sentence.text || '';
-    if (resultText !== '') {
-      if (sentence.sentence_end) {
+    if (resultText === '') return;
+    if (sentence.sentence_end) {
+      if (isRealtimeInputEnabled()) {
         host.asr.emitFinal(resultText);
       } else {
-        host.asr.emitPartial(resultText);
+        pendingFinalTexts.push(resultText);
       }
+    } else if (isRealtimeInputEnabled()) {
+      host.asr.emitPartial(resultText);
     }
   } else if (event === 'task-finished') {
+    emitAccumulatedFinal();
     await host.ws.close();
   } else if (event === 'task-failed') {
+    pendingFinalTexts = [];
     const code = header.error_code || 'UNKNOWN';
     const reason = header.error_message || 'Unknown error';
     host.asr.emitError('识别失败 [' + code + ']: ' + reason);
@@ -167,6 +506,7 @@ function onWsClose(): void {
   audioReady = false;
   prebuffer = [];
   stopPending = false;
+  pendingFinalTexts = [];
 }
 
 // ================= 音频数据（主 App 每帧提交，JS 决策） =================
@@ -197,8 +537,52 @@ async function flushPrebuffer(): Promise<void> {
 
 // ================= dashscope 协议 =================
 
+function buildRunTaskParameters(model: string): Record<string, any> {
+  const isMessage = model === MODEL_MESSAGE;
+  const parameters: Record<string, any> = {
+    format: FORMAT,
+    sample_rate: SAMPLE_RATE,
+    vad_model: pickupModelValue(),
+    keep_dialect: boolConfig(KEY_KEEP_DIALECT, true),
+    heartbeat: boolConfig(KEY_HEARTBEAT, false),
+  };
+
+  const silence = selectedSilenceMs();
+  if (silence !== null) parameters.max_sentence_silence = silence;
+
+  if (isMessage) {
+    parameters.disfluency_removal_enabled = boolConfig(KEY_SMOOTH_SPEECH, true);
+    if (isRealtimeInputEnabled()) parameters.intermediate_result_enabled = true;
+  } else {
+    parameters.multi_threshold_mode_enabled = boolConfig(KEY_MULTI_THRESHOLD, false);
+  }
+
+  const noiseThreshold = parseSpeechNoiseThreshold();
+  if (noiseThreshold !== null) parameters.speech_noise_threshold = noiseThreshold;
+
+  const vocabularyId = textConfig(KEY_VOCABULARY_ID);
+  if (vocabularyId !== '') parameters.vocabulary_id = vocabularyId;
+
+  if (boolConfig(KEY_HOTWORDS_ENABLED, true)) {
+    const vocabulary = buildPersonalVocabulary();
+    if (vocabulary !== null) parameters.vocabulary = vocabulary;
+  }
+
+  const hints = parseLanguageHints();
+  if (hints.length > 0) parameters.language_hints = hints;
+
+  if (!isMessage) {
+    const filter = buildSpecialWordFilter();
+    if (filter !== null) parameters.special_word_filter = filter;
+  }
+
+  return parameters;
+}
+
 async function sendRunTask(): Promise<void> {
   if (taskId === '') return;
+  const model = currentModel();
+  const context = buildContext();
   try {
     await host.ws.sendText(JSON.stringify({
       header: {
@@ -210,12 +594,9 @@ async function sendRunTask(): Promise<void> {
         task_group: 'audio',
         task: 'asr',
         'function': 'recognition',
-        model: currentModel(),
-        parameters: {
-          format: FORMAT,
-          sample_rate: SAMPLE_RATE,
-        },
-        input: {},
+        model,
+        parameters: buildRunTaskParameters(model),
+        input: context.length > 0 ? { context } : {},
       },
     }));
   } catch (e) {
@@ -256,6 +637,7 @@ async function cancel(): Promise<void> {
   audioReady = false;
   prebuffer = [];
   stopPending = false;
+  pendingFinalTexts = [];
 }
 
 const plugin = definePlugin({

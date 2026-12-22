@@ -3,16 +3,16 @@
 // =============================================
 
 {
-  // 插件唯一标识
-  "id": "com.kingzcheung.xime.plugin.volc_asr",
+  // 自用增强版使用独立 id，与原版插件并存，避免官方更新覆盖
+  "id": "com.haiseaman.xime.plugin.volc_asr_custom",
 
   // 插件名称与描述（语音转文本服务商列表展示）
-  "name": "火山引擎流式语音识别",
+  "name": "火山引擎流式语音识别（增强版）",
   "icon": "🎙️",
-  "description": "火山方舟在线语音识别。使用火山引擎控制台获取的APP Key，可参考 快速入门（https://console.volcengine.com/speech/new/setting/apikeys?projectName=default）",
+  "description": "自用增强版：豆包实时语音识别（新版 Realtime 协议），支持延迟档位、停顿断句、个人词库热词。使用火山引擎控制台获取的 API Key",
 
   // 插件版本（字符串）
-  "version": "3.0.1",
+  "version": "1.0.1",
 
   // 插件分类：speech 语音识别（单选激活）
   "type": "speech",

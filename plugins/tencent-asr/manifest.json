@@ -1,18 +1,18 @@
 // =============================================
-// 腾讯云实时语音识别插件元数据（宿主用宽松 JSON 解析，支持注释）
+// 腾讯云混元 Hy ASR 3.0 实时语音识别插件元数据（宿主用宽松 JSON 解析，支持注释）
 // =============================================
 
 {
-  // 插件唯一标识
-  "id": "com.kingzcheung.xime.plugin.tencent_asr",
+  // 自用增强版使用独立 id，与官方插件并存，避免官方更新覆盖
+  "id": "com.haiseaman.xime.plugin.tencent_asr_custom",
 
   // 插件名称与描述（语音转文本服务商列表展示）
-  "name": "腾讯云实时语音识别",
+  "name": "腾讯云混元 ASR（增强版）",
   "icon": "🎙️",
-  "description": "腾讯云实时语音识别 V2（WebSocket），支持中英粤及 30 种方言、说话人分离。需在腾讯云控制台开通语音识别服务，并在 API 密钥管理页获取 AppID / SecretId / SecretKey。",
+  "description": "自用增强版：腾讯云混元 Hy ASR 3.0 实时语音识别（WebSocket），支持实时输入、个人词典热词与官方可调参数。使用腾讯云控制台获取的 AppID、SecretID、SecretKey",
 
   // 插件版本（字符串）
-  "version": "2.0.1",
+  "version": "1.0.3",
 
   // 插件分类：speech 语音识别（单选激活）
   "type": "speech",
@@ -30,7 +30,7 @@
   // 能力声明
   "capabilities": {
     "speech": {
-      "inputMode": "streaming",        // 实时流式识别
+      "inputMode": "streaming",
       "supportsPartialResults": true
     }
   },
