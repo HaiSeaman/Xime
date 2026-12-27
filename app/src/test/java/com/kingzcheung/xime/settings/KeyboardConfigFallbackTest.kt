@@ -105,6 +105,31 @@ class KeyboardConfigFallbackTest {
         assertNull(partial?.keyBgColor)
     }
 
+    @Test
+    fun `colors 解析候选栏底色及暗色变体并逐字段回退`() {
+        val builtIn = KeysConfigHelper.parseKeyboardColorsYamlText(
+            "keyboard:\n  colors:\n" +
+                "    candidate_bar_bg_color: \"0xE3E4E8\"\n" +
+                "    candidate_bar_bg_color_dark: \"0x202020\"\n"
+        )
+        assertEquals(0xE3E4E8L, builtIn?.candidateBarBgColor)
+        assertEquals(0x202020L, builtIn?.candidateBarBgColorDark)
+
+        val custom = KeysConfigHelper.parseKeyboardColorsYamlText(
+            "keyboard:\n  colors:\n    candidate_bar_bg_color: \"0xDB9A9A\"\n"
+        )
+        val merged = KeysConfigHelper.mergeColorsConfigs(custom, builtIn)
+        assertEquals(0xDB9A9AL, merged.candidateBarBgColor)
+        assertEquals(0x202020L, merged.candidateBarBgColorDark)
+    }
+
+    @Test
+    fun `colors 未配置候选栏底色时默认 null 即透明`() {
+        val merged = KeysConfigHelper.mergeColorsConfigs(null, null)
+        assertNull(merged.candidateBarBgColor)
+        assertNull(merged.candidateBarBgColorDark)
+    }
+
     // ── shadow ──
 
     @Test
@@ -201,5 +226,36 @@ class KeyboardConfigFallbackTest {
         val cfg = XimeIndexConfig(baseUrls = emptyList())
         assertEquals(DEFAULT_INDEX_BASE_URLS, cfg.resolvedBaseUrls)
         assertEquals(DEFAULT_INDEX_BASE_URLS, XimeIndexConfig().resolvedBaseUrls)
+    }
+
+    @Test
+    fun `解析自定义布局声明的 color_schemes id`() {
+        val ids = KeysConfigHelper.parseCustomColorSchemeIds(
+            "color_schemes:\n  newyear:\n    name: 元旦\n  festival_alt:\n    name: 备选\n"
+        )
+        assertEquals(setOf("newyear", "festival_alt"), ids)
+    }
+
+    @Test
+    fun `未声明 color_schemes 时返回 null`() {
+        assertNull(
+            KeysConfigHelper.parseCustomColorSchemeIds("keyboard:\n  key:\n    corner_radius: 8\n")
+        )
+    }
+
+    @Test
+    fun `style 合并继承默认配色声明`() {
+        val builtIn = StyleConfig(darkMode = 2)
+        val custom = StyleConfig(inheritDefaultColorSchemes = true)
+        val merged = KeysConfigHelper.mergeStyleForTest(builtIn, custom)!!
+        assertEquals(true, merged.inheritDefaultColorSchemes)
+        assertEquals(2, merged.darkMode)
+    }
+
+    @Test
+    fun `未声明继承默认配色时保持 null`() {
+        val merged = KeysConfigHelper.mergeStyleForTest(StyleConfig(darkMode = 2), StyleConfig(darkMode = 0))!!
+        assertNull(merged.inheritDefaultColorSchemes)
+        assertEquals(0, merged.darkMode)
     }
 }

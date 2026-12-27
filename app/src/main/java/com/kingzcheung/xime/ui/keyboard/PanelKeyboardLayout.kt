@@ -452,11 +452,13 @@ internal fun PanelTextCell(
  */
 @Composable
 internal fun PanelBackCell(env: QwertyRowEnv, modifier: Modifier = Modifier, id: String = "back") {
-    val label = KeysConfigHelper.getGestureFor(env.section, id, env.isAsciiMode)
-        ?.tap?.label?.takeIf { it.isNotEmpty() }
+    val binding = KeysConfigHelper.getGestureFor(env.section, id, env.isAsciiMode)
+    val label = binding?.tap?.label?.takeIf { it.isNotEmpty() }
+    val customIcon = rememberCustomKeyIconPainter(binding?.icon)
     if (label == null) {
         IconKeyButton(
-            icon = rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
+            icon = customIcon ?: rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
+            iconSize = if (customIcon != null) 22.dp else 20.dp,
             onClick = { env.onKeyPress("abc") },
             backgroundColor = env.specialKeyBackgroundColor,
             iconColor = env.specialKeyTextColor,
@@ -514,27 +516,13 @@ private fun OperatorPillarKey(
     )
     val density = LocalDensity.current
     val drawShadow = keyShadowEnabled(shadowEnabled)
-    val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
-        if (drawShadow) {
-            val offsetPx = with(density) { shadowElevation.toPx() }
-            val cornerPx = with(density) { shadowShapeRadius.toPx() }
-            val color = crispShadowColor(backgroundColor)
-            Modifier.drawBehind {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(0f, offsetPx),
-                    size = size,
-                    cornerRadius = CornerRadius(cornerPx),
-                )
-            }
-        } else Modifier
-    }
+    val shadowModifier = keyCapShadowModifier(drawShadow, backgroundColor, shadowElevation, shadowShapeRadius)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(shadowModifier)
             .clip(shape)
-            .background(glassFillPressed(backgroundColor, isPressed))
+            .keyFaceBackground(color = glassFillPressed(backgroundColor, isPressed), isPressed = isPressed)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {

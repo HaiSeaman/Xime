@@ -201,6 +201,14 @@ data class KeyboardKeyConfig(
     /** 各键盘单独覆盖的圆角/间距，key 为键盘名（qwerty/t9/number/stroke/symbol，
      *  平板档可写 `<名>_tablet`，加载时并到同名基础项） */
     val spacingOverrides: Map<String, KeyboardSpacingConfig> = emptyMap(),
+    /** 键帽背景九宫格图片（.9.png，路径解析同主题图片；null = 使用纯色键帽） */
+    val backgroundImage: String? = null,
+    /** 暗色模式下的键帽背景图；未配置时沿用 [backgroundImage] */
+    val backgroundImageDark: String? = null,
+    /** 功能键专用键帽背景图（如屋檐积雪等特殊雪形；null = 沿用 [backgroundImage]） */
+    val backgroundImageSpecial: String? = null,
+    /** 暗色模式下的功能键键帽背景图；未配置时沿用 [backgroundImageSpecial] */
+    val backgroundImageSpecialDark: String? = null,
 ) {
     /**
      * 获取指定键盘的有效间距（覆盖值优先，回退全局值）。
@@ -231,6 +239,9 @@ data class KeyboardColorsConfig(
     val keyBgColorDark: Long = 0x4A4A4A,
     val specialKeyBgColor: Long? = null,
     val specialKeyBgColorDark: Long? = null,
+    /** 候选栏底色；null 表示未配置（默认透明，透出键盘背景）。 */
+    val candidateBarBgColor: Long? = null,
+    val candidateBarBgColorDark: Long? = null,
     val keyTextColor: Long = 0x202124,
     val keyTextColorDark: Long = 0xE8EAED,
     val candidateTextColor: Long = 0x1A73E8,
@@ -269,6 +280,7 @@ internal fun parseKeyBinding(
     var textColor: KeyColor? = null
     var textColorDark: KeyColor? = null
     var sound: String? = null
+    var icon: String? = null
     for ((kNode, vNode) in map.entries) {
         val name = (kNode as? com.charleskorn.kaml.YamlScalar)?.content ?: continue
         val scalar = (vNode as? com.charleskorn.kaml.YamlScalar)?.content
@@ -288,10 +300,11 @@ internal fun parseKeyBinding(
             "text_color" -> textColor = scalar?.let(::parseKeyColor)
             "text_color_dark" -> textColorDark = scalar?.let(::parseKeyColor)
             "sound" -> sound = scalar?.trim()?.takeIf { it.isNotEmpty() }
+            "icon" -> icon = scalar?.trim()?.takeIf { it.isNotEmpty() }
         }
     }
     return KeyBinding(tap, doubleTap, longPress, swipeUp, swipeDown, swipeLeft, swipeRight, width,
-        cornerRadius, background, backgroundDark, textColor, textColorDark, sound)
+        cornerRadius, background, backgroundDark, textColor, textColorDark, sound, icon)
 }
 
 /**
@@ -538,6 +551,8 @@ data class ColorSchemeEntry(
     val specialKeyBgColorDark: Long? = null,
     @SerialName("candidate_bar_bg_color")
     val candidateBarBgColor: Long? = null,
+    @SerialName("candidate_bar_bg_color_dark")
+    val candidateBarBgColorDark: Long? = null,
     @SerialName("key_text_color")
     val keyTextColor: Long? = null,
     @SerialName("key_text_color_dark")
@@ -690,6 +705,8 @@ internal data class KeyboardColorsPartial(
     val keyBgColorDark: Long? = null,
     val specialKeyBgColor: Long? = null,
     val specialKeyBgColorDark: Long? = null,
+    val candidateBarBgColor: Long? = null,
+    val candidateBarBgColorDark: Long? = null,
     val keyTextColor: Long? = null,
     val keyTextColorDark: Long? = null,
     val candidateTextColor: Long? = null,
@@ -725,6 +742,10 @@ internal data class KeyboardKeyPartial(
     val spacingX: Float? = null,
     val spacingY: Float? = null,
     val spacingOverrides: Map<String, KeyboardSpacingConfig>? = null,
+    val backgroundImage: String? = null,
+    val backgroundImageDark: String? = null,
+    val backgroundImageSpecial: String? = null,
+    val backgroundImageSpecialDark: String? = null,
 )
 
 internal data class KeyboardT9Partial(
@@ -776,7 +797,51 @@ data class StyleConfig(
     val candidateFont: String? = null,
     @SerialName("comment_font")
     val commentFont: String? = null,
+    /**
+     * 自定义布局声明了 color_schemes 时，是否同时继承内置默认配色列表。
+     * null/false = 主题设置只使用本配置声明的配色；true = 内置默认配色 + 本配置配色都可选。
+     */
+    @SerialName("inherit_default_color_schemes")
+    val inheritDefaultColorSchemes: Boolean? = null,
 )
+
+/**
+ * 候选栏自定义图标配置（xime.custom.yaml 顶层 `candidate_bar_icons`）。
+ *
+ * - `logo` / `logo_dark`：左侧 logo 图片，高度固定、宽度按比例且不超过 2.5 倍高；
+ * - `logo_background`：自定义 logo 是否套圆形按钮底（默认不套）；
+ * - `toolbar_icons` / `toolbar_icons_dark`：按工具栏 id 覆盖图标；
+ * - `toolbar_icon_tint`：外部工具栏图标是否用主题色着色（默认按原图显示）。
+ *
+ * 资源路径规则与主题背景图一致，相对于 `rime/`（或 `/themes/...`、`rime/...`）。
+ */
+@Serializable
+data class CandidateBarIconsConfig(
+    @SerialName("logo")
+    val logo: String? = null,
+    @SerialName("logo_dark")
+    val logoDark: String? = null,
+    @SerialName("logo_background")
+    val logoBackground: Boolean? = null,
+    @SerialName("toolbar_icon_tint")
+    val toolbarIconTint: Boolean? = null,
+    @SerialName("toolbar_icons")
+    val toolbarIcons: Map<String, String>? = null,
+    @SerialName("toolbar_icons_dark")
+    val toolbarIconsDark: Map<String, String>? = null,
+) {
+    fun logoFor(isDark: Boolean): String? {
+        if (isDark) return logoDark?.takeIf { it.isNotBlank() } ?: logo?.takeIf { it.isNotBlank() }
+        return logo?.takeIf { it.isNotBlank() }
+    }
+
+    fun toolbarIconFor(id: String, isDark: Boolean): String? {
+        if (isDark) {
+            toolbarIconsDark?.get(id)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return toolbarIcons?.get(id)?.takeIf { it.isNotBlank() }
+    }
+}
 
 @Serializable
 data class XimeConfig(
@@ -784,6 +849,8 @@ data class XimeConfig(
     val ximeIndex: XimeIndexConfig? = null,
     @SerialName("color_schemes")
     val colorSchemes: Map<String, ColorSchemeEntry>? = null,
+    @SerialName("candidate_bar_icons")
+    val candidateBarIcons: CandidateBarIconsConfig? = null,
     @SerialName("style")
     val style: StyleConfig? = null,
     @SerialName("metadata")
@@ -1445,6 +1512,8 @@ object KeysConfigHelper {
             keyBgColorDark = tiered(custom?.keyBgColorDark, builtIn?.keyBgColorDark, 0x4A4A4A),
             specialKeyBgColor = tiered(custom?.specialKeyBgColor, builtIn?.specialKeyBgColor, null),
             specialKeyBgColorDark = tiered(custom?.specialKeyBgColorDark, builtIn?.specialKeyBgColorDark, null),
+            candidateBarBgColor = tiered(custom?.candidateBarBgColor, builtIn?.candidateBarBgColor, null),
+            candidateBarBgColorDark = tiered(custom?.candidateBarBgColorDark, builtIn?.candidateBarBgColorDark, null),
             keyTextColor = tiered(custom?.keyTextColor, builtIn?.keyTextColor, 0x202124),
             keyTextColorDark = tiered(custom?.keyTextColorDark, builtIn?.keyTextColorDark, 0xE8EAED),
             candidateTextColor = tiered(custom?.candidateTextColor, builtIn?.candidateTextColor, 0x1A73E8),
@@ -1461,6 +1530,8 @@ object KeysConfigHelper {
             var kBgDark: Long? = null
             var spKeyBg: Long? = null
             var spKeyBgDark: Long? = null
+            var candBarBg: Long? = null
+            var candBarBgDark: Long? = null
             var kTxt: Long? = null
             var kTxtDark: Long? = null
             var candTxt: Long? = null
@@ -1474,6 +1545,8 @@ object KeysConfigHelper {
                     "key_bg_color_dark" -> kBgDark = hex
                     "special_key_bg_color" -> spKeyBg = hex
                     "special_key_bg_color_dark" -> spKeyBgDark = hex
+                    "candidate_bar_bg_color" -> candBarBg = hex
+                    "candidate_bar_bg_color_dark" -> candBarBgDark = hex
                     "key_text_color" -> kTxt = hex
                     "key_text_color_dark" -> kTxtDark = hex
                     "candidate_text_color" -> candTxt = hex
@@ -1485,6 +1558,8 @@ object KeysConfigHelper {
                 keyBgColorDark = kBgDark,
                 specialKeyBgColor = spKeyBg,
                 specialKeyBgColorDark = spKeyBgDark,
+                candidateBarBgColor = candBarBg,
+                candidateBarBgColorDark = candBarBgDark,
                 keyTextColor = kTxt,
                 keyTextColorDark = kTxtDark,
                 candidateTextColor = candTxt,
@@ -1655,6 +1730,12 @@ object KeysConfigHelper {
             spacingX = tiered(custom?.spacingX, builtIn?.spacingX, null),
             spacingY = tiered(custom?.spacingY, builtIn?.spacingY, null),
             spacingOverrides = mergeSpacingOverrides(custom?.spacingOverrides, builtIn?.spacingOverrides),
+            backgroundImage = tiered(custom?.backgroundImage, builtIn?.backgroundImage, null),
+            backgroundImageDark = tiered(custom?.backgroundImageDark, builtIn?.backgroundImageDark, null),
+            backgroundImageSpecial = tiered(custom?.backgroundImageSpecial, builtIn?.backgroundImageSpecial, null),
+            backgroundImageSpecialDark = tiered(
+                custom?.backgroundImageSpecialDark, builtIn?.backgroundImageSpecialDark, null
+            ),
         )
 
     /** 按键盘名合并圆角/间距覆盖：同名项字段级 fallback（custom 非空字段覆盖 builtIn）。 */
@@ -1691,6 +1772,10 @@ object KeysConfigHelper {
             spacingX = partial.spacingX,
             spacingY = partial.spacingY,
             spacingOverrides = partial.spacingOverrides ?: emptyMap(),
+            backgroundImage = partial.backgroundImage,
+            backgroundImageDark = partial.backgroundImageDark,
+            backgroundImageSpecial = partial.backgroundImageSpecial,
+            backgroundImageSpecialDark = partial.backgroundImageSpecialDark,
         )
     }
 
@@ -1702,6 +1787,10 @@ object KeysConfigHelper {
             var cornerRadius: Int? = null
             var spacingX: Float? = null
             var spacingY: Float? = null
+            var backgroundImage: String? = null
+            var backgroundImageDark: String? = null
+            var backgroundImageSpecial: String? = null
+            var backgroundImageSpecialDark: String? = null
             val spacingOverrides = mutableMapOf<String, KeyboardSpacingConfig>()
             // 优先读取 key.corner_radius
             val keyNode = keyboardNode.opt<YamlMap>("key")
@@ -1717,6 +1806,18 @@ object KeysConfigHelper {
                     } else if (key == "spacing_y") {
                         val value = (vNode as? YamlScalar)?.content ?: continue
                         spacingY = value.toFloatOrNull()
+                    } else if (key == "background_image") {
+                        val value = (vNode as? YamlScalar)?.content ?: continue
+                        backgroundImage = value.trim().takeIf { it.isNotEmpty() }
+                    } else if (key == "background_image_dark") {
+                        val value = (vNode as? YamlScalar)?.content ?: continue
+                        backgroundImageDark = value.trim().takeIf { it.isNotEmpty() }
+                    } else if (key == "background_image_special") {
+                        val value = (vNode as? YamlScalar)?.content ?: continue
+                        backgroundImageSpecial = value.trim().takeIf { it.isNotEmpty() }
+                    } else if (key == "background_image_special_dark") {
+                        val value = (vNode as? YamlScalar)?.content ?: continue
+                        backgroundImageSpecialDark = value.trim().takeIf { it.isNotEmpty() }
                     } else if (vNode is YamlMap) {
                         // 键盘级覆盖：keyboard.key.<键盘名>.corner_radius/spacing_x/spacing_y
                         var overrideX: Float? = null
@@ -1755,6 +1856,10 @@ object KeysConfigHelper {
                 spacingX = spacingX,
                 spacingY = spacingY,
                 spacingOverrides = spacingOverrides.ifEmpty { null },
+                backgroundImage = backgroundImage,
+                backgroundImageDark = backgroundImageDark,
+                backgroundImageSpecial = backgroundImageSpecial,
+                backgroundImageSpecialDark = backgroundImageSpecialDark,
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse keyboard key config", e)
@@ -2405,10 +2510,42 @@ object KeysConfigHelper {
             // 合并而非替换：custom 覆盖同名字题，其余保留内置主题，
             // 这样用户只需在 xime.custom.yaml 中添加自定义背景主题而不会丢失内置主题。
             colorSchemes = mergeColorSchemes(default.colorSchemes, custom.colorSchemes),
+            candidateBarIcons = mergeCandidateBarIcons(default.candidateBarIcons, custom.candidateBarIcons),
             style = mergeStyle(default.style, custom.style),
             metadata = mergeMetadata(default.metadata, custom.metadata),
         )
     }
+
+    /** candidate_bar_icons 字段级合并：logo 等标量 custom 覆盖，图标映射按 id 合并。 */
+    private fun mergeCandidateBarIcons(
+        default: CandidateBarIconsConfig?,
+        custom: CandidateBarIconsConfig?,
+    ): CandidateBarIconsConfig? {
+        if (custom == null) return default
+        if (default == null) return custom
+        return CandidateBarIconsConfig(
+            logo = custom.logo ?: default.logo,
+            logoDark = custom.logoDark ?: default.logoDark,
+            logoBackground = custom.logoBackground ?: default.logoBackground,
+            toolbarIconTint = custom.toolbarIconTint ?: default.toolbarIconTint,
+            toolbarIcons = mergeIconMap(default.toolbarIcons, custom.toolbarIcons),
+            toolbarIconsDark = mergeIconMap(default.toolbarIconsDark, custom.toolbarIconsDark),
+        )
+    }
+
+    private fun mergeIconMap(
+        default: Map<String, String>?,
+        custom: Map<String, String>?,
+    ): Map<String, String>? =
+        if (custom == null) default
+        else if (default == null) custom
+        else (default + custom).takeIf { it.isNotEmpty() }
+
+    /** 仅供单元测试验证 candidate_bar_icons 合并逻辑。 */
+    internal fun mergeCandidateBarIconsForTest(
+        default: CandidateBarIconsConfig?,
+        custom: CandidateBarIconsConfig?,
+    ): CandidateBarIconsConfig? = mergeCandidateBarIcons(default, custom)
 
     /** xime_index 逐字段合并：custom 只覆盖显式写出的 base_urls（列表整段替换，`[]` 视为未配置）。 */
     private fun mergeXimeIndex(default: XimeIndexConfig?, custom: XimeIndexConfig?): XimeIndexConfig? {
@@ -2438,6 +2575,7 @@ object KeysConfigHelper {
         return StyleConfig(
             colorScheme = mergeColorSchemeMode(default.colorScheme, custom.colorScheme),
             darkMode = custom.darkMode ?: default.darkMode,
+            inheritDefaultColorSchemes = custom.inheritDefaultColorSchemes ?: default.inheritDefaultColorSchemes,
         )
     }
 
@@ -2499,6 +2637,7 @@ object KeysConfigHelper {
                 specialKeyBgColor = customEntry.specialKeyBgColor ?: base.specialKeyBgColor,
                 specialKeyBgColorDark = customEntry.specialKeyBgColorDark ?: base.specialKeyBgColorDark,
                 candidateBarBgColor = customEntry.candidateBarBgColor ?: base.candidateBarBgColor,
+                candidateBarBgColorDark = customEntry.candidateBarBgColorDark ?: base.candidateBarBgColorDark,
                 keyTextColor = customEntry.keyTextColor ?: base.keyTextColor,
                 keyTextColorDark = customEntry.keyTextColorDark ?: base.keyTextColorDark,
                 candidateTextColor = customEntry.candidateTextColor ?: base.candidateTextColor,
@@ -2571,6 +2710,29 @@ object KeysConfigHelper {
         return merged.colorSchemes ?: emptyMap()
     }
 
+    /**
+     * 当前 xime.custom.yaml 显式定义的配色 id 列表（仅读自定义文件，不合并内置）；
+     * 未定义 color_schemes 或为空时返回 null（主题设置回退使用内置配色列表）。
+     */
+    fun loadCustomColorSchemeIds(context: Context): Set<String>? {
+        val text = readCustomText(context) ?: return null
+        return parseCustomColorSchemeIds(text)
+    }
+
+    internal fun parseCustomColorSchemeIds(yamlText: String): Set<String>? = try {
+        val root = cachedYamlNode(yamlText) as? YamlMap ?: return null
+        val cs = root.opt<YamlMap>("color_schemes") ?: return null
+        cs.entries.keys.mapNotNull { (it as? YamlScalar)?.content?.trim()?.takeIf(String::isNotEmpty) }
+            .toCollection(LinkedHashSet())
+            .takeIf { it.isNotEmpty() }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 自定义布局是否声明继承内置默认配色列表（style.inherit_default_color_schemes）。 */
+    fun loadInheritDefaultColorSchemes(context: Context): Boolean =
+        loadMergedConfig(context).style?.inheritDefaultColorSchemes == true
+
     /** 从 xime.yaml 加载默认主题 ID（style.color_scheme 的 light 字段）。 */
     fun loadDefaultThemeId(context: Context): String {
         val merged = loadMergedConfig(context)
@@ -2590,6 +2752,10 @@ object KeysConfigHelper {
         val merged = loadMergedConfig(context)
         return merged.style?.darkMode ?: 2
     }
+
+    /** 候选栏自定义图标配置（xime.yaml 与 xime.custom.yaml 合并）。 */
+    fun loadCandidateBarIconsConfig(context: Context): CandidateBarIconsConfig =
+        loadMergedConfig(context).candidateBarIcons ?: CandidateBarIconsConfig()
 
     // ── 新公开 API ──
 

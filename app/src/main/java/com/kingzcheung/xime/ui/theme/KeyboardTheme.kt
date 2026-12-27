@@ -13,6 +13,7 @@ import com.kingzcheung.xime.i18n.tr
 import com.kingzcheung.xime.settings.BackgroundConfig
 import com.kingzcheung.xime.settings.ColorSchemeEntry
 import com.kingzcheung.xime.settings.KeysConfigHelper
+import com.kingzcheung.xime.settings.SettingsPreferences
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -76,9 +77,9 @@ data class KeyboardColorScheme(
     // 按键颜色
     val keyBgLight: Color = Color.White,
     val keyBgDark: Color = Color(0xFF4A4A4A),
-    // 候选栏颜色
-    val candidateBarBgLight: Color = surfaceLight,
-    val candidateBarBgDark: Color = surfaceDark,
+    // 候选栏颜色（未单独配置时 Transparent：透出键盘背景）
+    val candidateBarBgLight: Color = Color.Transparent,
+    val candidateBarBgDark: Color = Color.Transparent,
     // 按键文字颜色
     val keyTextColorLight: Color = Color(0xFF202124),
     val keyTextColorDark: Color = Color(0xFFE8EAED),
@@ -149,8 +150,37 @@ object KeyboardThemes {
             .filterKeys { it !in existingIds }
             .map { (id, entry) -> buildSchemeFromConfig(context, id, entry) }
             .filterNotNull()
-        themesCache = overridden + newThemes
-        themesMapCache = themesCache.associateBy { it.id }
+        val all = overridden + newThemes
+        // 自定义布局声明了 color_schemes 时，主题列表只保留该布局自带的配色，
+        // 避免在布局内混选内置默认主题导致配色/布局割裂；未声明时仍用内置配色表。
+        val customIds = KeysConfigHelper.loadCustomColorSchemeIds(context)
+        val inheritDefaults = KeysConfigHelper.loadInheritDefaultColorSchemes(context)
+        val scoped = if (customIds != null && !inheritDefaults) {
+            all.filter { it.id in customIds }.ifEmpty { all }
+        } else {
+            all
+        }
+        themesCache = scoped
+        themesMapCache = scoped.associateBy { it.id }
+        ensureValidThemePreference(context)
+    }
+
+    /** 当前保存的主题不在可用列表时，切到布局 style.color_scheme 默认主题（或首个可用主题）。 */
+    private fun ensureValidThemePreference(context: Context) {
+        val current = SettingsPreferences.getKeyboardTheme(context)
+        if (themesMapCache.containsKey(current)) return
+        val isDark = when (SettingsPreferences.getDarkMode(context)) {
+            1 -> true
+            0 -> false
+            else -> (context.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        val layoutDefault = KeysConfigHelper.loadThemeIdForMode(context, isDark)
+        val fallback = layoutDefault.takeIf { themesMapCache.containsKey(it) }
+            ?: themesCache.firstOrNull()?.id
+            ?: return
+        SettingsPreferences.setKeyboardTheme(context, fallback)
     }
 
     /**
@@ -207,6 +237,8 @@ object KeyboardThemes {
             ?: longToColor(global.candidateTextColorDark)
         val candSelectedLight = entry.candidateSelectedTextColor?.let { longToColor(it) } ?: cfgColor
         val candSelectedDark = entry.candidateSelectedTextColorDark?.let { longToColor(it) } ?: lightened
+        val candBarBgLight = resolveCandidateBarBgColor(entry, isDark = false) ?: Color.Transparent
+        val candBarBgDark = resolveCandidateBarBgColor(entry, isDark = true) ?: Color.Transparent
 
         return KeyboardColorScheme(
             id = id,
@@ -225,8 +257,8 @@ object KeyboardThemes {
             keyboardBgDark = kbdBgDark,
             keyBgLight = keyBg,
             keyBgDark = keyBgDark,
-            candidateBarBgLight = kbdBg,
-            candidateBarBgDark = kbdBgDark,
+            candidateBarBgLight = candBarBgLight,
+            candidateBarBgDark = candBarBgDark,
             keyTextColorLight = txtColor,
             keyTextColorDark = txtColorDark,
             candidateTextColorLight = candColorLight,
@@ -263,6 +295,11 @@ object KeyboardThemes {
             if (isDark) darkenColor(c) else c
         }
     }
+
+    /** 候选栏底色：显式配置了亮/暗色才有值，否则留空由上层回退全局或透明。 */
+    internal fun resolveCandidateBarBgColor(entry: ColorSchemeEntry, isDark: Boolean): Color? =
+        if (isDark) entry.candidateBarBgColorDark?.let(::longToColor)
+        else entry.candidateBarBgColor?.let(::longToColor)
 
     /** 从 BackgroundConfig 或旧 keyBgColor 字段解析按键背景色。 */
     private fun resolveKeyBgColor(entry: ColorSchemeEntry, isDark: Boolean): Color? {
@@ -424,8 +461,8 @@ object KeyboardThemes {
             keyboardBgDark = resolveBgColor(entry, isDark = true) ?: scheme.keyboardBgDark,
             keyBgLight = resolveKeyBgColor(entry, isDark = false) ?: longToColor(global.keyBgColor),
             keyBgDark = resolveKeyBgColor(entry, isDark = true) ?: longToColor(global.keyBgColorDark),
-            candidateBarBgLight = resolveBgColor(entry, isDark = false) ?: scheme.candidateBarBgLight,
-            candidateBarBgDark = resolveBgColor(entry, isDark = true) ?: scheme.candidateBarBgDark,
+            candidateBarBgLight = resolveCandidateBarBgColor(entry, isDark = false) ?: scheme.candidateBarBgLight,
+            candidateBarBgDark = resolveCandidateBarBgColor(entry, isDark = true) ?: scheme.candidateBarBgDark,
             keyTextColorLight = entry.keyTextColor?.let { longToColor(it) } ?: longToColor(global.keyTextColor),
             keyTextColorDark = entry.keyTextColorDark?.let { longToColor(it) }
                 ?: longToColor(global.keyTextColorDark),
@@ -508,9 +545,14 @@ object KeyboardThemes {
         return if (isDark) theme.keyBgDark else theme.keyBgLight
     }
 
+    /** 候选栏背景：主题配色显式配置优先，其次全局 keyboard.colors，未配置默认透明（透出键盘背景）。 */
     fun getCandidateBarBackgroundColor(themeId: String, isDark: Boolean): Color {
         val theme = getThemeById(themeId)
-        return if (isDark) theme.candidateBarBgDark else theme.candidateBarBgLight
+        val schemeColor = if (isDark) theme.candidateBarBgDark else theme.candidateBarBgLight
+        if (schemeColor != Color.Transparent) return schemeColor
+        val global = KeysConfigHelper.getKeyboardColors()
+        val hex = if (isDark) global.candidateBarBgColorDark else global.candidateBarBgColor
+        return hex?.let(::longToColor) ?: Color.Transparent
     }
 
     fun getKeyTextColor(themeId: String, isDark: Boolean): Color {

@@ -366,21 +366,7 @@ private fun StrokeKeyboardContent(
     // 符号面板统一阴影（与九键左栏候选面板同款样式）
     val density = LocalDensity.current
     val symbolPanelDrawShadow = keyShadowEnabled(shadowEnabled)
-    val symbolPanelShadowModifier = remember(symbolPanelDrawShadow, shadowElevation, shadowShapeRadius, density, keyBackgroundColor) {
-        if (symbolPanelDrawShadow) {
-            val offsetPx = with(density) { shadowElevation.toPx() }
-            val cornerPx = with(density) { shadowShapeRadius.toPx() }
-            val color = crispShadowColor(keyBackgroundColor)
-            Modifier.drawBehind {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(0f, offsetPx),
-                    size = size,
-                    cornerRadius = CornerRadius(cornerPx)
-                )
-            }
-        } else Modifier
-    }
+    val symbolPanelShadowModifier = keyCapShadowModifier(symbolPanelDrawShadow, keyBackgroundColor, shadowElevation, shadowShapeRadius)
 
     fun swipesFor(id: String, fallbackDigit: String): StrokeKeySwipes {
         val gesture = KeysConfigHelper.getStrokeKeyGesture(id)
@@ -431,7 +417,7 @@ private fun StrokeKeyboardContent(
                     .padding(LocalKeyVisualPadding.current)
                     .then(symbolPanelShadowModifier)
                     .clip(RoundedCornerShape(LocalKeyCornerRadius.current))
-                    .background(glassFill(sidePanelBackground))
+                    .keyFaceBackground(color = glassFill(sidePanelBackground))
             ) {
                 if (strokeSideSymbols.size <= 4) {
                     Column(
@@ -875,21 +861,7 @@ private fun ResetKey(
     val density = LocalDensity.current
     val shape = RoundedCornerShape(shadowShapeRadius)
     val drawShadow = keyShadowEnabled(shadowEnabled)
-    val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
-        if (drawShadow) {
-            val offsetPx = with(density) { shadowElevation.toPx() }
-            val cornerPx = with(density) { shadowShapeRadius.toPx() }
-            val color = crispShadowColor(backgroundColor)
-            Modifier.drawBehind {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(0f, offsetPx),
-                    size = size,
-                    cornerRadius = CornerRadius(cornerPx)
-                )
-            }
-        } else Modifier
-    }
+    val shadowModifier = keyCapShadowModifier(drawShadow, backgroundColor, shadowElevation, shadowShapeRadius)
 
     Box(
         modifier = modifier
@@ -897,7 +869,7 @@ private fun ResetKey(
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .then(shadowModifier)
             .clip(shape)
-            .background(glassFillPressed(backgroundColor, isPressed))
+            .keyFaceBackground(color = glassFillPressed(backgroundColor, isPressed), isPressed = isPressed)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     isPressed = true
@@ -955,21 +927,7 @@ private fun StrokeSpaceButton(
     val currentOnVoiceModeChange by rememberUpdatedState(onVoiceModeChange)
     val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
     val drawShadow = keyShadowEnabled(shadowEnabled)
-    val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
-        if (drawShadow) {
-            val offsetPx = with(density) { shadowElevation.toPx() }
-            val cornerPx = with(density) { shadowShapeRadius.toPx() }
-            val color = crispShadowColor(backgroundColor)
-            Modifier.drawBehind {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(0f, offsetPx),
-                    size = size,
-                    cornerRadius = CornerRadius(cornerPx)
-                )
-            }
-        } else Modifier
-    }
+    val shadowModifier = keyCapShadowModifier(drawShadow, backgroundColor, shadowElevation, shadowShapeRadius)
 
     Box(
         modifier = modifier
@@ -1033,7 +991,7 @@ private fun StrokeSpaceButton(
                 .fillMaxSize()
                 .then(shadowModifier)
                 .clip(RoundedCornerShape(LocalKeyCornerRadius.current))
-                .background(glassFill(backgroundColor))
+                .keyFaceBackground(color = glassFill(backgroundColor))
         )
         if (voiceSticky) {
             Text(

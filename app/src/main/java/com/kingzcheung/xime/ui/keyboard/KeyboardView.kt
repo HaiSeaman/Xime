@@ -238,6 +238,8 @@ fun KeyboardView(
     val kbColors = KeysConfigHelper.getKeyboardColors()
     val kbShadow = KeysConfigHelper.getKeyboardShadow()
     val kbKey = KeysConfigHelper.getKeyboardKeyConfig()
+    val keyBgImage = rememberKeyBackgroundImage(state.isDarkTheme, state.themeId)
+    val specialKeyBgImage = rememberSpecialKeyBackgroundImage(state.isDarkTheme)
     val longToColor: (Long) -> androidx.compose.ui.graphics.Color = { if (it > 0xFFFFFF) androidx.compose.ui.graphics.Color(it) else androidx.compose.ui.graphics.Color(0xFF000000 or it) }
     val keyboardBgColor = KeyboardThemes.getKeyboardBackgroundColor(state.themeId, state.isDarkTheme)
     // 键帽不透明度：用配置里已按深浅主题解析好的值（浮动键盘一律不透明）
@@ -266,6 +268,8 @@ fun KeyboardView(
         ?: KeyboardThemes.getCandidateSelectedTextColor(state.themeId, state.isDarkTheme)
     val candidateSelectedBgColor =
         KeyboardThemes.getCandidateSelectedBgColor(state.themeId, state.isDarkTheme)
+    val candidateBarBgColor =
+        KeyboardThemes.getCandidateBarBackgroundColor(state.themeId, state.isDarkTheme)
     val dividerColor = if (state.isDarkTheme) androidx.compose.ui.graphics.Color(0xFF3C4043) else androidx.compose.ui.graphics.Color(0xFFDADCE0)
 
     val clipboardTab = (page as? KeyboardPage.Overlay)?.let {
@@ -300,6 +304,10 @@ fun KeyboardView(
         onDrag = { dx, dy -> callbacks.onFloatingKeyboardDrag?.invoke(dx, dy) },
         onDragEnd = { callbacks.onFloatingKeyboardDragEnd?.invoke() },
         onCardPositioned = onCardPositioned,
+    ) {
+    CompositionLocalProvider(
+        LocalKeyBackgroundImage provides keyBgImage,
+        LocalSpecialKeyBackgroundImage provides specialKeyBgImage,
     ) {
     Box(
         modifier = contentModifier.onSizeChanged { size ->
@@ -514,7 +522,7 @@ fun KeyboardView(
                     }
                 },
                 visuals = CandidateBarVisuals(
-                    backgroundColor = Color.Transparent,
+                    backgroundColor = candidateBarBgColor,
                     textColor = candidateTextColor,
                     dividerColor = dividerColor,
                     accentColor = accentColor,
@@ -750,6 +758,9 @@ fun KeyboardView(
                         backgroundColor = keyboardBgColor,
                         textColor = candidateTextColor,
                         keyBackgroundColor = keyBgColor,
+                        keyTextColor = keyTextColor,
+                        keyboardBackground = themeScheme.keyboardBackground,
+                        isDarkTheme = state.isDarkTheme,
                         bottomPaddingDp = state.keyboardBottomPaddingDp,
                         singleCharFilter = singleCharFilter,
                         railSymbols = customRailSymbols.orEmpty(),
@@ -1543,6 +1554,7 @@ fun KeyboardView(
                         onUpdateToolbarButtons = callbacks.onUpdateToolbarButtons,
                         onDismiss = { viewModel.closeOverlay() },
                         bottomPaddingDp = state.keyboardBottomPaddingDp,
+                        isDarkTheme = state.isDarkTheme,
                         modifier = Modifier.fillMaxWidth().fillMaxHeight()
                     )
                     is OverlayRoute.Edit -> {
@@ -1641,7 +1653,7 @@ fun KeyboardView(
 }
 }
 }
-
+}
 
 
 /** 长按删除待确认项：词文本 + 用户确认后执行的删除动作（候选栏/展开页共用）。 */

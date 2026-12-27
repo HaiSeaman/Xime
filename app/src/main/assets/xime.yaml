@@ -30,6 +30,22 @@ style:
     dark: slate_gray
   # 显示模式：0=浅色, 1=深色, 2=跟随系统（默认）
   dark_mode: 2
+  # 自定义布局（xime.custom.yaml）声明了 color_schemes 时，主题设置默认只显示该布局自带的配色；
+  # 如需同时保留内置默认配色可选，在这里声明继承：
+  # inherit_default_color_schemes: true
+
+# ── 候选栏图标自定义（可选，写在 xime.custom.yaml 顶层；与主题色里的候选栏底色分开）──
+# 资源路径规则与主题背景图一致（相对 rime/ 目录，或 rime/、/ 前缀），支持 PNG / WebP / JPG / SVG，
+# 文件不存在或加载失败自动回退内置图标。旧版本会忽略本段，不影响既有配置。
+# candidate_bar_icons:
+#   logo: "themes/christmas/logo.png"            # 左侧 logo：高 22dp，宽度按比例、最长 2.5 倍高（55dp）
+#   logo_dark: "themes/christmas/logo_dark.png"  # 暗色 logo（可选，不写则复用 logo）
+#   logo_background: false                       # 自定义 logo 是否套圆形按钮底（默认 false）
+#   toolbar_icon_tint: false                     # 外部工具栏图标是否用主题色着色（默认原图显示）
+#   toolbar_icons:                               # 工具栏图标按按钮 id 覆盖（emoji/clipboard/schema/.../hide_keyboard）
+#     emoji: "themes/christmas/icons/emoji.png"
+#   toolbar_icons_dark:                          # 暗色工具栏图标（可选，按 id 覆盖）
+#     emoji: "themes/christmas/icons/emoji_dark.png"
 
 # ── 邻键误触纠错 ──
 # schemas 声明启用纠错的方案（schema_id），未声明的方案不参与纠错（按键/候选零影响）。
@@ -83,7 +99,8 @@ fuzzy_pinyin:
 #   keyboard_bg_color      - 键盘背景后备色（配置了 keyboard_background 时以 background 为准）
 #   key_bg_color / key_bg_color_dark           - 按键底色（亮/暗）
 #   special_key_bg_color / _dark               - 特殊按键底色（亮/暗）
-#   candidate_bar_bg_color                     - 候选栏底色
+#   candidate_bar_bg_color / _dark             - 候选栏底色（亮/暗），未设置时回退全局
+#                                                 keyboard.colors 或透明（透出键盘背景）
 #   key_text_color / key_text_color_dark       - 按键文字色（亮/暗）
 #   candidate_text_color / _dark               - 候选文字色（亮/暗）
 #   candidate_selected_text_color / _dark      - 候选选中文字色（亮/暗），未设置时亮色回退
@@ -433,7 +450,11 @@ color_schemes:
 #   background_dark: 暗色背景；不写时主题色记号会自动取暗色主题对应色
 #   text_color:      该键文字/图标颜色（固定色或上述主题色记号）；不写时按背景亮度自动取深/浅色
 #   text_color_dark: 暗色文字/图标颜色；不写时沿用 text_color
+#   icon:            该键键面图标（相对 rime/ 的单色 SVG/PNG/WebP 路径，如 themes/pixel/key_icons/shift.svg）；
+#                    仅写 icon 属于外观覆盖，保留该键原有手势；适用于 shift/delete/earth、
+#                    数字面板 back/emoji/delete、常用符号面板 delete、九键 earth/delete/clear 等图标键
 #   例：enter: { corner_radius: 14, background: accent }
+#       shift: { icon: "themes/pixel/key_icons/shift.svg" }
 #   背景改色后键面文字默认按背景亮度自动取深/浅色；显式文字色优先于自动结果。
 #   背景与文字颜色适用于全键盘、数字/常用符号面板、九键、笔画和手写；
 #   corner_radius 支持全键盘、面板与手写，九键/笔画沿用键盘级圆角。
@@ -495,6 +516,8 @@ keyboard:
   # key_bg_color_dark        - 按键底色（暗色）
   # special_key_bg_color     - 特殊按键底色（亮色）
   # special_key_bg_color_dark- 特殊按键底色（暗色）
+  # candidate_bar_bg_color   - 候选栏底色（亮色，默认透明=透出键盘背景）
+  # candidate_bar_bg_color_dark - 候选栏底色（暗色，默认透明=透出键盘背景）
   # key_text_color           - 按键文字颜色（亮色）
   # key_text_color_dark      - 按键文字颜色（暗色）
   # candidate_text_color     - 候选文字颜色（亮色）
@@ -544,6 +567,11 @@ keyboard:
   #                配 72 时保持 38%，不会被顶亮
   # rim:           键帽高光边强度（0-1，默认 0 = 不画）；玻璃键帽靠它立起质感
   #                光走上下两条边（顶边亮、底边是余光），左右两条边留空
+  # background_image:      键帽九宫格背景图（.9.png，路径规则同主题图片：相对 rime/ 或 themes/...）；
+  #                        拉伸区由 .9.png 四边黑线标记；图片先铺纯色键帽底再叠图，
+  #                        透明区域露出底色（可保留 ?123 / 回车等按键级配色），
+  #                        固定角按图片像素 1:1 绘制并最近邻采样；不配置时沿用纯色键帽
+  # background_image_dark: 暗色模式的键帽背景图；未配置时沿用 background_image
   key:
     corner_radius: 8
     alpha: 100
