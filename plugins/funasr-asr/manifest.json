@@ -12,7 +12,7 @@
   "description": "自用增强版：阿里百炼千问 3.1 / 4.0 在线语音识别，支持 4.0 专属地址、润色等级与提示词、实时说话人分离、官方参数设置与个人词库热词。使用阿里云控制台获取的 API Key",
 
   // 插件版本（字符串）
-  "version": "1.1.0",
+  "version": "1.1.1",
 
   // 插件分类：speech 语音识别（单选激活）
   "type": "speech",
@@ -35,10 +35,11 @@
     }
   },
 
-  // 网络访问声明：插件需要连接的域名（宿主据此校验白名单/用户授权）
+  // 网络访问声明：固定域名 dashscope.aliyuncs.com（千问 3.1），同时允许用户自定义 4.0 专属域名
   "network": {
     "hosts": [
       "dashscope.aliyuncs.com"
-    ]
+    ],
+    "allowCustomHosts": true
   }
 }
