@@ -1,4 +1,4 @@
-// funasr-asr 插件测试：3.1 两个模型、全部官方参数、个人词库与实时输入行为。
+// funasr-asr 插件测试：3.1 与 4.0 模型、全部官方参数、个人词库、实时输入与 4.0 互斥/地址校验。
 //
 // 插件经 host.ws 发 run-task，测试用 __ximeMock 收集 sentWs / asrEvents；
 // 每个用例开始先重置配置与插件状态（mock 不跨用例自动隔离）。
@@ -7,8 +7,10 @@ const plugin = (globalThis as any).plugin as Record<string, any>;
 const testHost = (globalThis as any).host as any;
 
 const WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/';
+const V4_WS_URL = 'wss://llm-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference';
 const MODEL_STREAMING = 'qwen-audio-3.1-asr-flash-streaming';
 const MODEL_MESSAGE = 'qwen-audio-3.1-asr-flash-message';
+const MODEL_V4_STREAMING = 'qwen-audio-4-asr-streaming';
 
 async function fresh(): Promise<void> {
   await plugin.speech.cancel();
@@ -45,11 +47,11 @@ function errors(): string[] {
   return asrEvents().filter((e) => e.type === 'error').map((e) => e.message);
 }
 
-async function startSession(config?: Record<string, string>): Promise<any> {
+async function startSession(config?: Record<string, string>, wsUrl: string = WS_URL): Promise<any> {
   if (config) {
     for (const key of Object.keys(config)) __ximeMock.setConfig(key, config[key]);
   }
-  __ximeMock.addWs(WS_URL);
+  __ximeMock.addWs(wsUrl);
   assert.ok(await plugin.speech.start(), 'start 应成功');
   await plugin.ws.onOpen();
   return parseRunTask();
@@ -127,8 +129,12 @@ test('schema 包含全部字段、顺序正确且移除自定义模型', async (
   assert.deepEqual(keys, [
     'apiKey',
     'model',
+    'v4WsUrl',
     'realtimeInput',
     'smoothSpeech',
+    'smoothLevel',
+    'smoothPrompt',
+    'speakerDiarization',
     'hotwordsEnabled',
     'silenceOption',
     'pickupMode',
@@ -147,7 +153,14 @@ test('schema 包含全部字段、顺序正确且移除自定义模型', async (
   ]);
   const byKey = (key: string): any => schema.filter((f) => f.key === key)[0];
   assert.equal(byKey('apiKey').required, true);
-  assert.deepEqual(byKey('model').options, [MODEL_STREAMING, MODEL_MESSAGE]);
+  assert.deepEqual(byKey('model').options, [MODEL_STREAMING, MODEL_MESSAGE, MODEL_V4_STREAMING]);
+  assert.equal(byKey('v4WsUrl').type, 'text');
+  assert.equal(byKey('v4WsUrl').defaultValue, '');
+  assert.deepEqual(byKey('smoothLevel').options, ['默认（不传等级）', '1', '2', '3', '4']);
+  assert.equal(byKey('smoothLevel').defaultValue, '默认（不传等级）');
+  assert.equal(byKey('smoothPrompt').type, 'text');
+  assert.equal(byKey('speakerDiarization').type, 'switch');
+  assert.equal(byKey('speakerDiarization').defaultValue, 'false');
   assert.deepEqual(byKey('silenceOption').options, [
     '官方默认（800 毫秒）',
     '500 毫秒（更快）',
@@ -474,4 +487,232 @@ test('task-failed 与 ws 错误正确上报', async () => {
   plugin.ws.onError('网络异常');
   errs = errors();
   assert.ok(errs.length === 2 && errs[1] === '网络异常');
+});
+
+test('4.0 默认参数：使用专属地址、显式开启中间结果与口语顺滑，不传等级/提示词/说话人分离', async () => {
+  await fresh();
+  const req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: '  WSS://llm-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference  ',
+  }, V4_WS_URL);
+  assert.equal(req.payload.model, MODEL_V4_STREAMING);
+  const p = req.payload.parameters;
+  assert.equal(p.format, 'pcm');
+  assert.equal(p.sample_rate, 16000);
+  assert.equal(p.vad_model, 'near_meeting_16k');
+  assert.equal(p.max_sentence_silence, 2000);
+  assert.equal(p.keep_dialect, true);
+  assert.equal(p.multi_threshold_mode_enabled, false);
+  assert.equal(p.heartbeat, false);
+  assert.equal(p.intermediate_result_enabled, true);
+  assert.equal(p.disfluency_removal_enabled, true);
+  assert.equal('smooth_level' in p, false);
+  assert.equal('smooth_prompt' in p, false);
+  assert.equal('speaker_diarization_enabled' in p, false);
+});
+
+test('4.0 地址校验：留空、ss:// 漏写 w、ws://、无域名或含空格均阻止启动', async () => {
+  const cases: Array<[string, string]> = [
+    ['', '填写 4.0 模型 WebSocket 地址'],
+    ['ss://llm-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference', '少打了字母 w'],
+    ['ws://llm-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference', '不要用 ws://'],
+    ['https://llm-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference', '格式不正确'],
+    ['wss://', '缺少域名'],
+    ['wss://:443/api-ws/v1/inference', '缺少域名'],
+    ['wss://llm-demo.cn-beijing.maas.aliyuncs.com/api ws', '格式不正确'],
+  ];
+  for (const pair of cases) {
+    await fresh();
+    __ximeMock.setConfig('model', MODEL_V4_STREAMING);
+    if (pair[0] !== '') __ximeMock.setConfig('v4WsUrl', pair[0]);
+    assert.equal(plugin.speech.isConfigured(), false, '非法地址应未就绪: ' + pair[0]);
+    assert.equal(await plugin.speech.start(), false, '非法地址应拒绝 start: ' + pair[0]);
+    const errs = errors();
+    assert.ok(errs.length === 1 && errs[0].indexOf(pair[1]) >= 0, '错误信息应提示: ' + pair[1] + '，实际: ' + errs.join('|'));
+  }
+
+  // 3.1 模型不受 4.0 地址错误影响
+  await fresh();
+  __ximeMock.setConfig('v4WsUrl', 'ss://bad');
+  assert.equal(plugin.speech.isConfigured(), true);
+  const req31 = await startSession();
+  assert.equal(req31.payload.model, MODEL_STREAMING);
+});
+
+test('4.0 润色等级为 JSON 整数且与润色提示词互斥', async () => {
+  // 仅选等级
+  await fresh();
+  let req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    smoothLevel: '3',
+    smoothPrompt: '   ',
+  }, V4_WS_URL);
+  assert.equal(req.payload.parameters.disfluency_removal_enabled, true);
+  assert.equal(req.payload.parameters.smooth_level, 3);
+  assert.equal(typeof req.payload.parameters.smooth_level, 'number');
+  assert.equal('smooth_prompt' in req.payload.parameters, false);
+
+  // 同时填等级与提示词：优先提示词，不发等级
+  await fresh();
+  req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    smoothLevel: '4',
+    smoothPrompt: ' 去除重复表达，保留原话中的时间和数字 ',
+  }, V4_WS_URL);
+  assert.equal(req.payload.parameters.disfluency_removal_enabled, true);
+  assert.equal(req.payload.parameters.smooth_prompt, '去除重复表达，保留原话中的时间和数字');
+  assert.equal('smooth_level' in req.payload.parameters, false);
+
+  // 关闭口语顺滑：等级和提示词都不发送
+  await fresh();
+  req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    smoothSpeech: 'false',
+    smoothLevel: '2',
+    smoothPrompt: '测试提示词',
+  }, V4_WS_URL);
+  assert.equal(req.payload.parameters.disfluency_removal_enabled, false);
+  assert.equal('smooth_level' in req.payload.parameters, false);
+  assert.equal('smooth_prompt' in req.payload.parameters, false);
+
+  // 关闭实时输入：不传 intermediate_result_enabled
+  await fresh();
+  req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    realtimeInput: 'false',
+  }, V4_WS_URL);
+  assert.equal('intermediate_result_enabled' in req.payload.parameters, false);
+});
+
+test('4.0 说话人分离与口语顺滑互斥，并按 speaker_id 标注定稿', async () => {
+  // 实时输入开启
+  await fresh();
+  let req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    speakerDiarization: 'true',
+    smoothSpeech: 'true',
+    smoothLevel: '4',
+    smoothPrompt: '忽略我',
+  }, V4_WS_URL);
+  let p = req.payload.parameters;
+  assert.equal(p.speaker_diarization_enabled, true);
+  assert.equal('disfluency_removal_enabled' in p, false);
+  assert.equal('smooth_level' in p, false);
+  assert.equal('smooth_prompt' in p, false);
+
+  await sendServer(taskStarted());
+  await sendServer({
+    header: { event: 'result-generated' },
+    payload: { output: { sentence: { text: '你好', sentence_end: false, speaker_id: '0' } } },
+  });
+  await sendServer({
+    header: { event: 'result-generated' },
+    payload: { output: { sentence: { text: '你好。', sentence_end: true, speaker_id: '0' } } },
+  });
+  await sendServer({
+    header: { event: 'result-generated' },
+    payload: { output: { sentence: { text: '无编号。', sentence_end: true } } },
+  });
+  assert.deepEqual(partials(), ['你好']);
+  assert.deepEqual(finals(), ['[0] 你好。', '无编号。']);
+
+  // 实时输入关闭：多说话人定稿按换行拼接
+  await fresh();
+  req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    speakerDiarization: 'true',
+    realtimeInput: 'false',
+  }, V4_WS_URL);
+  await sendServer(taskStarted());
+  await sendServer({
+    header: { event: 'result-generated' },
+    payload: { output: { sentence: { text: '早安。', sentence_end: true, speaker_id: 'SPK0' } } },
+  });
+  await sendServer({
+    header: { event: 'result-generated' },
+    payload: { output: { sentence: { text: '早上好。', sentence_end: true, speaker_id: 'SPK1' } } },
+  });
+  await sendServer(taskFinished());
+  assert.deepEqual(finals(), ['[SPK0] 早安。\n[SPK1] 早上好。']);
+});
+
+test('3.1 模型不会误发 4.0 专属参数', async () => {
+  for (const model of [MODEL_STREAMING, MODEL_MESSAGE]) {
+    await fresh();
+    const req = await startSession({
+      model,
+      smoothLevel: '3',
+      smoothPrompt: '不要发',
+      speakerDiarization: 'true',
+    });
+    const p = req.payload.parameters;
+    assert.equal('smooth_level' in p, false, model + ' 不应传 smooth_level');
+    assert.equal('smooth_prompt' in p, false, model + ' 不应传 smooth_prompt');
+    assert.equal('speaker_diarization_enabled' in p, false, model + ' 不应传 speaker_diarization_enabled');
+    if (model === MODEL_STREAMING) {
+      assert.equal('intermediate_result_enabled' in p, false);
+      assert.equal('disfluency_removal_enabled' in p, false);
+    }
+  }
+});
+
+test('4.0 支持敏感词过滤与多阈值模式', async () => {
+  await fresh();
+  const req = await startSession({
+    model: MODEL_V4_STREAMING,
+    v4WsUrl: V4_WS_URL,
+    multiThreshold: 'true',
+    sensitiveSignedWords: '秘密',
+  }, V4_WS_URL);
+  const p = req.payload.parameters;
+  assert.equal(p.multi_threshold_mode_enabled, true);
+  assert.deepEqual(JSON.parse(p.special_word_filter), {
+    filter_with_signed: { word_list: ['秘密'] },
+    filter_with_empty: { word_list: [] },
+    system_reserved_filter: false,
+  });
+});
+
+test('task-failed 或未 stub 域名连接失败后清理会话状态', async () => {
+  await fresh();
+  __ximeMock.setConfig('model', MODEL_V4_STREAMING);
+  __ximeMock.setConfig('v4WsUrl', 'wss://not-stubbed.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference');
+  assert.equal(await plugin.speech.start(), false);
+  assert.equal(errors().length, 1);
+  // 若未清理 taskId，stop 会尝试发 finish-task 并再次报错
+  await plugin.speech.stop();
+  assert.equal(errors().length, 1);
+
+  await fresh();
+  await startSession();
+  await sendServer({
+    header: { event: 'task-failed', error_code: 'ERR', error_message: 'boom' },
+  });
+  assert.equal(errors().length, 1);
+  await sendServer(resultEvent('晚到的结果', true));
+  assert.deepEqual(finals(), []);
+});
+
+test('忽略非当前 task_id 的迟到事件，且会话结束后不再缓冲音频', async () => {
+  await fresh();
+  await startSession();
+  await sendServer({
+    header: { event: 'result-generated', task_id: 'old-task-id' },
+    payload: { output: { sentence: { text: '旧会话内容', sentence_end: true } } },
+  });
+  assert.deepEqual(finals(), []);
+
+  await plugin.speech.cancel();
+  const sentBefore = (__ximeMock.sentWs as Array<any>).filter((m) => m.type === 'binary').length;
+  await plugin.speech.feed(new Uint8Array([9, 8, 7]));
+  await startSession();
+  await sendServer(taskStarted());
+  const sentAfter = (__ximeMock.sentWs as Array<any>).filter((m) => m.type === 'binary').length;
+  assert.equal(sentAfter, sentBefore, '取消后的音频帧不应混入下一次会话');
 });

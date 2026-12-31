@@ -1,4 +1,4 @@
-// 阿里百炼 Qwen 3.1 实时语音识别（TypeScript 脚本插件）
+// 阿里百炼 Qwen 3.1 / 4.0 实时语音识别（TypeScript 脚本插件）
 //
 // 职责划分：
 //   JS    = 全部功能逻辑（连接时机、状态机、prebuffer、dashscope 协议组装/解析、结果上报）
@@ -18,8 +18,12 @@ const FORMAT = 'pcm';
 // 配置 key
 const KEY_API_KEY = 'apiKey';
 const KEY_MODEL = 'model';
+const KEY_V4_WS_URL = 'v4WsUrl';
 const KEY_REALTIME_INPUT = 'realtimeInput';
 const KEY_SMOOTH_SPEECH = 'smoothSpeech';
+const KEY_SMOOTH_LEVEL = 'smoothLevel';
+const KEY_SMOOTH_PROMPT = 'smoothPrompt';
+const KEY_SPEAKER_DIARIZATION = 'speakerDiarization';
 const KEY_HOTWORDS_ENABLED = 'hotwordsEnabled';
 const KEY_SILENCE_OPTION = 'silenceOption';
 const KEY_PICKUP_MODE = 'pickupMode';
@@ -36,11 +40,23 @@ const KEY_CONTEXT_USER_TEXT = 'contextUserText';
 const KEY_CONTEXT_ASSISTANT_TEXT = 'contextAssistantText';
 const KEY_PERSONAL_VOCABULARY = 'personalVocabulary';
 
-// 只保留千问 3.1 的两个模型
+// 千问 3.1 与 4.0 模型
 const MODEL_STREAMING = 'qwen-audio-3.1-asr-flash-streaming';
 const MODEL_MESSAGE = 'qwen-audio-3.1-asr-flash-message';
-const MODEL_PRESETS = [MODEL_STREAMING, MODEL_MESSAGE];
+const MODEL_V4_STREAMING = 'qwen-audio-4-asr-streaming';
+const MODEL_PRESETS = [MODEL_STREAMING, MODEL_MESSAGE, MODEL_V4_STREAMING];
 const DEFAULT_MODEL = MODEL_STREAMING;
+
+// 4.0 润色等级（smooth_level）：官方仅接受整数 1～4，默认不传走官方默认润色
+const DEFAULT_SMOOTH_LEVEL = '默认（不传等级）';
+const SMOOTH_LEVEL_OPTIONS = [DEFAULT_SMOOTH_LEVEL, '1', '2', '3', '4'];
+const SMOOTH_LEVEL_VALUES: Record<string, number | null> = {
+  [DEFAULT_SMOOTH_LEVEL]: null,
+  '1': 1,
+  '2': 2,
+  '3': 3,
+  '4': 4,
+};
 
 // 停顿断句（max_sentence_silence）：官方默认（800ms）不传参数，其余显式传毫秒
 const SILENCE_OPTIONS = [
@@ -89,6 +105,21 @@ let prebuffer: Uint8Array[] = [];
 let stopPending = false;
 // 关闭实时输入时，暂存各分句最终文本，task-finished 后一次性上报
 let pendingFinalTexts: string[] = [];
+// 会话级快照：避免录音途中修改设置导致 run-task 与结果处理口径不一致
+let sessionModel = DEFAULT_MODEL;
+let sessionRealtime = true;
+let sessionDiarization = false;
+
+function resetSession(): void {
+  taskId = '';
+  audioReady = false;
+  prebuffer = [];
+  stopPending = false;
+  pendingFinalTexts = [];
+  sessionModel = DEFAULT_MODEL;
+  sessionRealtime = true;
+  sessionDiarization = false;
+}
 
 // ================= 配置读取 =================
 
@@ -112,8 +143,58 @@ function currentModel(): string {
   return MODEL_PRESETS.indexOf(selected) >= 0 ? selected : DEFAULT_MODEL;
 }
 
+function resolveV4WsUrl(): { url: string | null; error: string | null } {
+  const raw = textConfig(KEY_V4_WS_URL);
+  if (raw === '') {
+    return {
+      url: null,
+      error: '使用 4.0 模型前，请在插件设置中填写 4.0 模型 WebSocket 地址（以 wss:// 开头）',
+    };
+  }
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('ss://')) {
+    return {
+      url: null,
+      error: '4.0 服务地址开头少打了字母 w，请把 ss:// 改为 wss://',
+    };
+  }
+  if (lower.startsWith('ws://')) {
+    return {
+      url: null,
+      error: '4.0 服务地址请使用加密的 wss:// 开头，不要用 ws://',
+    };
+  }
+  if (!lower.startsWith('wss://') || /\s/.test(raw)) {
+    return {
+      url: null,
+      error: '4.0 服务地址格式不正确，请填写完整的 wss://域名/api-ws/v1/inference 地址',
+    };
+  }
+  const rest = raw.slice(6);
+  const authority = rest.split('/')[0].split('?')[0].split('#')[0];
+  const hostname = authority.split(':')[0];
+  if (hostname === '') {
+    return {
+      url: null,
+      error: '4.0 服务地址缺少域名，请填写完整的 wss://域名/api-ws/v1/inference 地址',
+    };
+  }
+  return { url: 'wss://' + rest, error: null };
+}
+
+function selectedSmoothLevel(): number | null {
+  const selected = host.config.get(KEY_SMOOTH_LEVEL);
+  const key = selected === null || selected === undefined || selected === ''
+    ? DEFAULT_SMOOTH_LEVEL
+    : selected;
+  if (Object.prototype.hasOwnProperty.call(SMOOTH_LEVEL_VALUES, key)) return SMOOTH_LEVEL_VALUES[key];
+  return null;
+}
+
 function isConfigured(): boolean {
-  return textConfig(KEY_API_KEY) !== '';
+  if (textConfig(KEY_API_KEY) === '') return false;
+  if (currentModel() === MODEL_V4_STREAMING) return resolveV4WsUrl().url !== null;
+  return true;
 }
 
 function selectedSilenceMs(): number | null {
@@ -258,7 +339,16 @@ function getSettingsSchema(): XimeUiNode[] {
       type: 'select',
       defaultValue: DEFAULT_MODEL,
       options: MODEL_PRESETS,
-      helpText: '3.1 系列模型：streaming 流式实时，message 消息式；切换后立即按所选模型发送对应参数',
+      helpText: '3.1 流式 / 3.1 消息式使用默认公共地址；4.0 流式（qwen-audio-4-asr-streaming）须在下方填写专属 WebSocket 地址',
+      section: '基础设置',
+    },
+    {
+      key: KEY_V4_WS_URL,
+      label: '4.0 模型 WebSocket 地址',
+      type: 'text',
+      defaultValue: '',
+      placeholder: 'wss://<业务空间ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference',
+      helpText: '仅选择 qwen-audio-4-asr-streaming 时生效（须以 wss:// 开头，不要漏掉 w；3.1 模型忽略此项）。首次连接新域名时宿主会弹窗请求联网授权，点「允许」即可',
       section: '基础设置',
     },
     {
@@ -274,7 +364,33 @@ function getSettingsSchema(): XimeUiNode[] {
       label: '口语顺滑',
       type: 'switch',
       defaultValue: 'true',
-      helpText: '仅最终结果生效：过滤「嗯、啊」等语气词与重复表述（仅消息式模型 qwen-audio-3.1-asr-flash-message 支持）',
+      helpText: '仅最终结果生效：过滤「嗯、啊」等语气词与重复表述（3.1 消息式与 4.0 流式支持；4.0 开启「实时说话人分离」时自动关闭避免官方报错）',
+      section: '语音输入',
+    },
+    {
+      key: KEY_SMOOTH_LEVEL,
+      label: '4.0 润色等级',
+      type: 'select',
+      defaultValue: DEFAULT_SMOOTH_LEVEL,
+      options: SMOOTH_LEVEL_OPTIONS,
+      helpText: '仅 4.0 流式模型且开启「口语顺滑」时生效，支持整数 1～4（默认不传）。下方若填写了「4.0 润色提示词」，将优先使用提示词而不传等级，避免官方报错',
+      section: '语音输入',
+    },
+    {
+      key: KEY_SMOOTH_PROMPT,
+      label: '4.0 润色提示词',
+      type: 'text',
+      defaultValue: '',
+      placeholder: '例如：去除重复表达，保留原话中的时间和数字',
+      helpText: '仅 4.0 流式模型且开启「口语顺滑」时生效；用一句话描述润色要求。留空则按上方润色等级或默认方式润色',
+      section: '语音输入',
+    },
+    {
+      key: KEY_SPEAKER_DIARIZATION,
+      label: '4.0 实时说话人分离',
+      type: 'switch',
+      defaultValue: 'false',
+      helpText: '仅 4.0 流式模型支持（百炼邀测中）；在定稿前标注说话人编号。官方限制不能与「口语顺滑」同时开启，开启后插件会自动跳过口语顺滑',
       section: '语音输入',
     },
     {
@@ -308,7 +424,7 @@ function getSettingsSchema(): XimeUiNode[] {
       label: '保留方言说法',
       type: 'switch',
       defaultValue: 'true',
-      helpText: '方言按原话输出；关闭则转成普通话（仅千问 3.1 支持，消息式模型仅最终结果生效）',
+      helpText: '方言按原话输出；关闭则转成普通话（3.1 与 4.0 均支持，3.1 消息式仅最终结果生效）',
       section: '以下为当前服务商专属设置，只影响当前选中的服务商',
     },
     {
@@ -316,7 +432,7 @@ function getSettingsSchema(): XimeUiNode[] {
       label: '多阈值模式',
       type: 'switch',
       defaultValue: 'false',
-      helpText: '防止 VAD 断句切得过长（仅流式模型 qwen-audio-3.1-asr-flash-streaming 支持）',
+      helpText: '防止 VAD 断句切得过长（仅 3.1 / 4.0 流式模型支持）',
       section: '更多官方参数',
     },
     {
@@ -359,7 +475,7 @@ function getSettingsSchema(): XimeUiNode[] {
       label: '系统预置敏感词',
       type: 'switch',
       defaultValue: 'false',
-      helpText: '启用系统内置敏感词库（匹配词替换为 *）；仅流式模型支持',
+      helpText: '启用系统内置敏感词库（匹配词替换为 *）；仅 3.1 / 4.0 流式模型支持',
       section: '更多官方参数',
     },
     {
@@ -368,7 +484,7 @@ function getSettingsSchema(): XimeUiNode[] {
       type: 'textarea',
       defaultValue: '',
       placeholder: '每行一个词',
-      helpText: '匹配词替换为等长星号；最多 32 个敏感词；仅流式模型支持',
+      helpText: '匹配词替换为等长星号；最多 32 个敏感词；仅 3.1 / 4.0 流式模型支持',
       section: '更多官方参数',
     },
     {
@@ -377,7 +493,7 @@ function getSettingsSchema(): XimeUiNode[] {
       type: 'textarea',
       defaultValue: '',
       placeholder: '每行一个词',
-      helpText: '匹配词从识别结果中移除；与上一项合计最多 32 个；仅流式模型支持',
+      helpText: '匹配词从识别结果中移除；与上一项合计最多 32 个；仅 3.1 / 4.0 流式模型支持',
       section: '更多官方参数',
     },
     {
@@ -422,14 +538,25 @@ async function start(): Promise<boolean> {
     host.asr.emitError('未配置 API Key，请在插件设置中填写');
     return false;
   }
+  const model = currentModel();
+  let wsUrl = WS_URL;
+  if (model === MODEL_V4_STREAMING) {
+    const resolved = resolveV4WsUrl();
+    if (resolved.url === null) {
+      host.asr.emitError(resolved.error || '4.0 服务地址无效');
+      return false;
+    }
+    wsUrl = resolved.url;
+  }
+  resetSession();
   taskId = host.uuid();
-  audioReady = false;
-  prebuffer = [];
-  stopPending = false;
-  pendingFinalTexts = [];
+  sessionModel = model;
+  sessionRealtime = isRealtimeInputEnabled();
+  sessionDiarization = model === MODEL_V4_STREAMING && boolConfig(KEY_SPEAKER_DIARIZATION, false);
   try {
-    await host.ws.connect(WS_URL, { Authorization: 'Bearer ' + apiKey });
+    await host.ws.connect(wsUrl, { Authorization: 'Bearer ' + apiKey });
   } catch (e) {
+    resetSession();
     host.asr.emitError((e as Error).message);
     return false;
   }
@@ -442,14 +569,27 @@ async function onWsOpen(): Promise<void> {
   await sendRunTask();
 }
 
+function formatFinalText(sentence: Record<string, any>, resultText: string): string {
+  if (
+    sessionDiarization &&
+    sentence.speaker_id !== null &&
+    sentence.speaker_id !== undefined
+  ) {
+    const sid = String(sentence.speaker_id).trim();
+    if (sid !== '') return '[' + sid + '] ' + resultText;
+  }
+  return resultText;
+}
+
 function emitAccumulatedFinal(): void {
   if (pendingFinalTexts.length === 0) return;
-  const text = pendingFinalTexts.join('');
+  const text = pendingFinalTexts.join(sessionDiarization ? '\n' : '');
   pendingFinalTexts = [];
   if (text !== '') host.asr.emitFinal(text);
 }
 
 async function onWsMessage(text: string): Promise<void> {
+  if (taskId === '') return;
   let msg: Record<string, any> | null = null;
   try {
     msg = JSON.parse(text);
@@ -458,16 +598,18 @@ async function onWsMessage(text: string): Promise<void> {
   }
   if (msg === null || msg === undefined || msg.header === null || msg.header === undefined) return;
   const header = msg.header;
+  // 忽略上一个已结束任务的迟到事件，防止跨会话串扰
+  if (header.task_id && header.task_id !== taskId) return;
   const event = header.event;
 
   if (event === 'task-started') {
     // 任务就绪：开始直发音频，并冲刷连接建立前缓冲的音频
     audioReady = true;
-    await flushPrebuffer();
+    const flushed = await flushPrebuffer();
     if (stopPending) {
       // 任务就绪前已收到 stop：先补发开头音频再发 finish-task，否则结束指令会排在音频前面
       stopPending = false;
-      await sendFinishTask();
+      if (flushed && taskId !== '') await sendFinishTask();
     }
   } else if (event === 'result-generated') {
     const output = msg.payload ? msg.payload.output : null;
@@ -477,19 +619,21 @@ async function onWsMessage(text: string): Promise<void> {
     const resultText = sentence.text || '';
     if (resultText === '') return;
     if (sentence.sentence_end) {
-      if (isRealtimeInputEnabled()) {
-        host.asr.emitFinal(resultText);
+      const finalText = formatFinalText(sentence, resultText);
+      if (sessionRealtime) {
+        host.asr.emitFinal(finalText);
       } else {
-        pendingFinalTexts.push(resultText);
+        pendingFinalTexts.push(finalText);
       }
-    } else if (isRealtimeInputEnabled()) {
+    } else if (sessionRealtime) {
       host.asr.emitPartial(resultText);
     }
   } else if (event === 'task-finished') {
     emitAccumulatedFinal();
+    resetSession();
     await host.ws.close();
   } else if (event === 'task-failed') {
-    pendingFinalTexts = [];
+    resetSession();
     const code = header.error_code || 'UNKNOWN';
     const reason = header.error_message || 'Unknown error';
     host.asr.emitError('识别失败 [' + code + ']: ' + reason);
@@ -502,16 +646,13 @@ function onWsError(msg: string): void {
 }
 
 function onWsClose(): void {
-  taskId = '';
-  audioReady = false;
-  prebuffer = [];
-  stopPending = false;
-  pendingFinalTexts = [];
+  resetSession();
 }
 
 // ================= 音频数据（主 App 每帧提交，JS 决策） =================
 
 async function processAudioChunk(pcm: Uint8Array): Promise<void> {
+  if (taskId === '') return;
   if (audioReady) {
     try {
       await host.ws.sendBinary(pcm);
@@ -524,21 +665,26 @@ async function processAudioChunk(pcm: Uint8Array): Promise<void> {
   }
 }
 
-async function flushPrebuffer(): Promise<void> {
-  for (const frame of prebuffer) {
+async function flushPrebuffer(): Promise<boolean> {
+  const frames = prebuffer;
+  prebuffer = [];
+  for (const frame of frames) {
+    if (taskId === '') return false;
     try {
       await host.ws.sendBinary(frame);
     } catch (e) {
       host.asr.emitError((e as Error).message);
+      return false;
     }
   }
-  prebuffer = [];
+  return true;
 }
 
 // ================= dashscope 协议 =================
 
 function buildRunTaskParameters(model: string): Record<string, any> {
   const isMessage = model === MODEL_MESSAGE;
+  const isV4 = model === MODEL_V4_STREAMING;
   const parameters: Record<string, any> = {
     format: FORMAT,
     sample_rate: SAMPLE_RATE,
@@ -552,7 +698,27 @@ function buildRunTaskParameters(model: string): Record<string, any> {
 
   if (isMessage) {
     parameters.disfluency_removal_enabled = boolConfig(KEY_SMOOTH_SPEECH, true);
-    if (isRealtimeInputEnabled()) parameters.intermediate_result_enabled = true;
+    if (sessionRealtime) parameters.intermediate_result_enabled = true;
+  } else if (isV4) {
+    parameters.multi_threshold_mode_enabled = boolConfig(KEY_MULTI_THRESHOLD, false);
+    if (sessionRealtime) parameters.intermediate_result_enabled = true;
+    // 官方限制：说话人分离与口语顺滑互斥，开启分离时跳过润色参数避免报错
+    if (sessionDiarization) {
+      parameters.speaker_diarization_enabled = true;
+    } else {
+      const smoothEnabled = boolConfig(KEY_SMOOTH_SPEECH, true);
+      parameters.disfluency_removal_enabled = smoothEnabled;
+      if (smoothEnabled) {
+        // 官方限制：smooth_level 与非空白 smooth_prompt 不能同时传入
+        const smoothPrompt = textConfig(KEY_SMOOTH_PROMPT);
+        if (smoothPrompt !== '') {
+          parameters.smooth_prompt = smoothPrompt;
+        } else {
+          const smoothLevel = selectedSmoothLevel();
+          if (smoothLevel !== null) parameters.smooth_level = smoothLevel;
+        }
+      }
+    }
   } else {
     parameters.multi_threshold_mode_enabled = boolConfig(KEY_MULTI_THRESHOLD, false);
   }
@@ -581,7 +747,7 @@ function buildRunTaskParameters(model: string): Record<string, any> {
 
 async function sendRunTask(): Promise<void> {
   if (taskId === '') return;
-  const model = currentModel();
+  const model = sessionModel;
   const context = buildContext();
   try {
     await host.ws.sendText(JSON.stringify({
@@ -606,6 +772,7 @@ async function sendRunTask(): Promise<void> {
 
 /** 结束任务：服务端回 task-finished 后断开。 */
 async function sendFinishTask(): Promise<void> {
+  if (taskId === '') return;
   try {
     await host.ws.sendText(JSON.stringify({
       header: {
@@ -632,12 +799,8 @@ async function stop(): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
+  resetSession();
   await host.ws.close();
-  taskId = '';
-  audioReady = false;
-  prebuffer = [];
-  stopPending = false;
-  pendingFinalTexts = [];
 }
 
 const plugin = definePlugin({
